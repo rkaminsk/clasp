@@ -1504,6 +1504,40 @@ TEST_CASE("Solver", "[core]") {
         REQUIRE((ctx.numLearntShort() == 1 || ctx.numTernary() == 1));
     }
 
+    SECTION("testStrengthenConditionalAsserting") {
+        auto step = posLit(ctx.addVar(VarType::atom));
+        auto x    = posLit(ctx.addVar(VarType::atom));
+        auto y    = posLit(ctx.addVar(VarType::atom));
+        ctx.startAddConstraints();
+        ctx.endInit();
+        auto       tag  = posLit(s.pushTagVar(false));
+        const bool more = GENERATE(false, true); // clause with more than one false literal
+        REQUIRE(s.pushRoot(step));
+        if (more) {
+            REQUIRE(s.pushRoot(y));
+        }
+        REQUIRE(s.pushRoot(tag));
+        auto          root = s.rootLevel();
+        ClauseCreator cc(&s);
+        cc.start(ConstraintType::conflict).add(x).add(~step).add(~tag);
+        if (more) {
+            cc.add(~y);
+        }
+        REQUIRE(cc.end());
+        REQUIRE((s.isTrue(x) && s.level(x.var()) == root));
+        REQUIRE(s.propagate());
+        s.strengthenConditional();
+        REQUIRE(s.isTrue(x));
+        // the clause no longer depends on the tag
+        REQUIRE(s.popRootLevel(1));
+        REQUIRE(s.value(tag.var()) == value_free);
+        REQUIRE(s.isTrue(x));
+        REQUIRE(s.level(x.var()) == root - 1);
+        REQUIRE(s.propagate());
+        REQUIRE(s.popRootLevel(1));
+        REQUIRE(s.value(x.var()) == value_free);
+    }
+
     SECTION("testLearnConditional") {
         auto b = ctx.addVar(VarType::atom);
         ctx.startAddConstraints();
@@ -2797,6 +2831,8 @@ TEST_CASE("Solver mt", "[core][mt]") {
             graph.resize((c.var() + 1) * 2);
         }
     }
+#if CLASP_HAS_THREADS
+#endif
     SECTION("testBtigSharedLearntRemove") {
         auto graph = ShortImplicationsGraph();
         graph.resize((c.var() + 1) * 2);

@@ -870,18 +870,44 @@ void Solver::removeConditional() {
 }
 
 void Solver::strengthenConditional() {
-    if (Literal p = ~tagLiteral(); not isSentinel(p)) {
-        erase_if(learnts_, [&](Constraint* con) {
-            if (ClauseHead* clause = con->clause();
-                clause && clause->tagged() && clause->strengthen(*this, p, true).removeClause) {
-                assert((decisionLevel() == rootLevel() || not con->locked(*this)) &&
-                       "Solver::strengthenConditional(): must not remove locked constraint!");
-                con->destroy(this, true);
-                return true;
-            }
-            return false;
-        });
+    Literal p = ~tagLiteral();
+    if (isSentinel(p)) {
+        return;
     }
+    LitVec cc;
+    erase_if(learnts_, [&](Constraint* con) {
+        ClauseHead* clause = con->clause();
+        if (not clause || not clause->tagged()) {
+            return false;
+        }
+        auto lits = clause->toLits();
+        cc.assign(lits.begin(), lits.end());
+        auto res = clause->strengthen(*this, p, true);
+        // NOTE: Without p, the clause might be asserting on a level smaller than the one its literal was assigned on (or
+        //       is about to be assigned on). The literal must be reasserted once that level is undone, because neither
+        //       the watches of the clause nor the implication graph notice this.
+        if (res.litRemoved) {
+            erase(cc, p);
+            if (auto numAnte = size32(cc) - 1u; size32(cc) > 1u) {
+                // move non-false literal and then false literals with highest level to front
+                auto rank = [this](Literal x) { return isFalse(x) ? level(x.var()) : UINT32_MAX; };
+                std::ranges::partial_sort(cc, cc.begin() + 2, std::greater{}, rank);
+                if (not isFalse(cc[0]) && isFalse(cc[1]) &&
+                    (not isTrue(cc[0]) || level(cc[0].var()) > level(cc[1].var()))) {
+                    auto ante = not res.removeClause ? Antecedent(clause)
+                                : numAnte == 1       ? Antecedent(~cc[1])
+                                                     : Antecedent(~cc[1], ~cc[2]);
+                    force(ImpliedLiteral(cc[0], level(cc[1].var()), ante));
+                }
+            }
+        }
+        if (res.removeClause) {
+            assert((decisionLevel() == rootLevel() || not con->locked(*this)) &&
+                   "Solver::strengthenConditional(): must not remove locked constraint!");
+            con->destroy(this, true);
+        }
+        return res.removeClause;
+    });
 }
 
 bool Solver::simplifySat() {
