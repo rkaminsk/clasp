@@ -1920,6 +1920,24 @@ TEST_CASE("Facade", "[facade]") {
         CHECK(libclasp.solve().sat());
         CHECK(libclasp.summary().numEnum == 1);
     }
+    SECTION("testThawedExternalBecomesFactAfterTransformation") {
+        config.solve.numModels = 0;
+        config.asp.erMode      = Asp::LogicProgram::mode_transform_dynamic;
+        config.asp.iterations(GENERATE(0u, 5u));
+        auto& asp = libclasp.startAsp(config, true);
+        lpAdd(asp, "#external x1.\n");
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 1);
+        // once x5 is known to be false, the disjunctive rule is a fact but x1 is already thawed
+        libclasp.update();
+        lpAdd(asp, "{x3;x4}.\n"
+                   "x1 | x5 :- 1 {x3, x4}.\n"
+                   ":- x5.\n"
+                   ":- not x4.\n");
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 2);
+        REQUIRE(libclasp.ctx.master()->isTrue(asp.getLiteral(1)));
+    }
     SECTION("testBodyDuplicateLitAfterEq") {
         config.solve.numModels = 0;
         config.asp.erMode      = GENERATE(Asp::LogicProgram::mode_native, Asp::LogicProgram::mode_transform_choice,

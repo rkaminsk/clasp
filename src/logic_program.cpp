@@ -1319,7 +1319,8 @@ void LogicProgram::addFact(Atom_t atomId) {
     if (not index_->fact) {
         index_->fact = atomId;
     }
-    if (a->frozen() || not a->deps().empty()) {
+    // NOTE: An atom from a previous step might no longer be frozen if the rule was only simplified to a fact after thawing.
+    if (a->frozen() || isOld(atomId) || not a->deps().empty()) {
         PrgBody* tb = getTrueBody();
         tb->addHead(a, PrgEdge::normal);
         assignValue(a, value_true, PrgEdge::newEdge(*tb, PrgEdge::normal));
