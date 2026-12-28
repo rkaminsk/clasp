@@ -21,6 +21,7 @@
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 // IN THE SOFTWARE.
 //
+#include <compare>
 #include <clasp/minimize_constraint.h>
 
 #include <clasp/clause.h>
@@ -84,12 +85,12 @@ bool SharedMinimizeData::setMode(MinimizeMode m, SumView bound) {
         for (auto i : irange(boundSize)) {
             auto b = bound[i], a = adjust(i);
             b      = a >= 0 || (maxBound() + a) >= b ? b - a : maxBound();
-            auto d = b - lower_[i].load();
-            if (d < 0 && not ok) {
+            auto l = lower_[i].load(); // NOTE: b - l might overflow
+            if (b < l && not ok) {
                 return false;
             }
             opt[i] = b;
-            ok     = ok || d > 0;
+            ok     = ok || b > l;
         }
         for (auto& b : drop(opt, boundSize)) { b = maxBound(); }
     }
@@ -1102,7 +1103,9 @@ bool UncoreMinimize::pushPath(Solver& s) {
         if (todo_.shrink()) {
             return pushTrim(s);
         }
-        Wsum_t   fixW = upper_ - lower_, low = 0;
+        // NOTE: lower_ might be negative and upper_ is maxBound() as long as there is no bound.
+        const bool overflow = lower_ < 0 && upper_ > SharedData::maxBound() + lower_;
+        Wsum_t     fixW = overflow ? SharedData::maxBound() : upper_ - lower_, low = 0;
         Weight_t maxW = 0;
         uint32_t j = 0, i = 0, end = size32(assume_);
         bool     ok = true;
@@ -1222,17 +1225,17 @@ bool UncoreMinimize::valid(Solver& s) {
         std::ignore = computeSum(s);
     }
     uint32_t end = shared_->numRules();
-    Wsum_t   cmp = 0;
+    auto     cmp = std::strong_ordering::equal; // NOTE: the difference could overflow
     do {
         gen_            = shared_->generation();
         const auto* rhs = shared_->upper();
         upper_          = rhs[level_];
-        for (uint32_t i = level_; i != end && (cmp = sum_[i] - rhs[i]) == 0; ++i) {}
+        for (uint32_t i = level_; i != end && (cmp = sum_[i] <=> rhs[i]) == 0; ++i) {}
     } while (gen_ != shared_->generation());
     if (s.numFreeVars() != 0) {
         sum_[0] = -1;
     }
-    if (cmp < static_cast<Wsum_t>(not shared_->checkNext())) {
+    if (cmp < 0 || (cmp == 0 && not shared_->checkNext())) {
         return true;
     }
     if (addNext(s)) {
@@ -1304,7 +1307,7 @@ bool UncoreMinimize::handleUnsat(Solver& s, bool up, LitVec& out) {
 
 bool UncoreMinimize::addNext(Solver& s, bool allowInit) {
     popPath(s, 0);
-    const Wsum_t cmp = lower_ - upper_;
+    const auto cmp = lower_ <=> upper_; // NOTE: the difference could overflow
     if (disj_) {
         for (auto cores = todo_.view(); not cores.empty();) {
             // find the end of next (null-terminated) core

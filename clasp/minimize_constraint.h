@@ -593,8 +593,7 @@ private:
     void               forceStop(Solver& s);
     auto               computeSum(const Solver& s) const -> Wsum_t*; // NOLINT(modernize-use-nodiscard)
     [[nodiscard]] bool validLowerBound() const {
-        Wsum_t cmp = lower_ - upper_;
-        return cmp < 0 || (cmp == 0 && level_ == shared_->maxLevel() && not shared_->checkNext());
+        return lower_ < upper_ || (lower_ == upper_ && level_ == shared_->maxLevel() && not shared_->checkNext());
     }
     [[nodiscard]] bool done() const;
     // data

@@ -88,6 +88,19 @@ auto addExternalStats(Potassco::AbstractStatistics* us,
     return u;
 }
 
+namespace {
+// makes sure that a test terminates even if the search does not
+struct Limit : PostPropagator {
+    [[nodiscard]] uint32_t priority() const override { return priority_class_simple; }
+    bool                   propagateFixpoint(Solver&, PostPropagator*) override {
+        if (++calls > 100000) {
+            throw std::runtime_error("search does not terminate");
+        }
+        return true;
+    }
+    uint32_t calls = 0;
+};
+} // namespace
 TEST_CASE("Facade", "[facade]") {
     ClaspConfig config;
     ClaspFacade libclasp;
@@ -1965,6 +1978,27 @@ TEST_CASE("Facade", "[facade]") {
             REQUIRE(libclasp.solve().sat());
             CHECK(libclasp.summary().numEnum == 7); // all but {x1,x2,x3}
         }
+    }
+    SECTION("testUncoreNegativeLowerBound") {
+        // x1 is fixed by lookahead: its negative weight must not lead to an overflow as long as there is no upper bound
+        config.solve.numModels                  = 0;
+        config.addSolver(0).opt.type            = OptParams::type_usc;
+        config.addSolver(0).lookType            = Var_t(VarType::atom);
+        auto& asp                               = libclasp.startAsp(config, false);
+        lpAdd(asp, "{x1;x2;x3}.\n"
+                   ":- x1, x2, x3.\n"
+                   ":- x1, x2, not x3.\n"
+                   "x4 :- x2.\n"
+                   ":- not x4.\n"
+                   "#minimize{x1=3, x3=1, x2=2}@0.\n"
+                   "#minimize{not x1=3}@1.\n");
+        libclasp.prepare();
+        libclasp.ctx.master()->addPost(new Limit());
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().optimum());
+        REQUIRE(libclasp.summary().costs().size() == 2);
+        CHECK(libclasp.summary().costs()[0] == 3);
+        CHECK(libclasp.summary().costs()[1] == 2);
     }
     SECTION("testTransIntegrityKeepsLoops") {
         config.solve.numModels = 0;
