@@ -2834,6 +2834,96 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE_THROWS_AS(it.get(), std::runtime_error);
         REQUIRE_FALSE(libclasp.solving());
     }
+    SECTION("testErrorWhileComputingCore") {
+        // the propagator fails before the first model and then again while the core is computed
+        config.solve.numModels = 0;
+        config.solve.setSolvers(GENERATE(1u, 4u));
+        auto mode = GENERATE(SolveMode::def, SolveMode::yield);
+        auto& asp = libclasp.startAsp(config, true);
+        lpAdd(asp, "{x1;x2;x3}.");
+        libclasp.prepare();
+        struct Thrower : PostPropagator {
+            [[nodiscard]] uint32_t priority() const override { return priority_class_general; }
+            bool                   propagateFixpoint(Solver& s, PostPropagator*) override {
+                if (s.isTrue(lit)) {
+                    throw std::runtime_error("propagate");
+                }
+                return true;
+            }
+            Literal lit;
+        } thrower;
+        thrower.lit  = asp.getLiteral(1);
+        auto& master = *libclasp.ctx.master();
+        master.addPost(&thrower);
+        auto solve = [&] {
+            auto h = libclasp.solve(mode, {&thrower.lit, 1});
+            while (mode == SolveMode::yield && h.next()) {}
+            std::ignore = h.get();
+        };
+        // with several threads, the others might be done before the master propagates its assumption
+        try {
+            solve();
+            REQUIRE(libclasp.ctx.concurrency() > 1);
+        }
+        catch (const std::runtime_error& e) {
+            REQUIRE(std::string_view(e.what()) == "propagate");
+        }
+        master.removePost(&thrower);
+        REQUIRE_FALSE(libclasp.solving());
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 8);
+    }
+    SECTION("testErrorWhileUndoingCore") {
+        // the propagator fails while the core is computed and then again while the level is undone
+        config.solve.numModels = 0;
+        config.solve.setSolvers(GENERATE(1u, 4u));
+        auto  mode = GENERATE(SolveMode::def, SolveMode::yield);
+        auto& asp  = libclasp.startAsp(config, true);
+        lpAdd(asp, "{x1;x2;x3}. :- x1, x2.");
+        libclasp.prepare();
+        struct Thrower : PostPropagator {
+            [[nodiscard]] uint32_t priority() const override { return priority_class_general; }
+            bool                   propagateFixpoint(Solver& s, PostPropagator*) override {
+                if (s.isTrue(lit) && s.level(lit.var()) == s.decisionLevel()) {
+                    s.addUndoWatch(s.decisionLevel(), this);
+                    if (undone) {
+                        throw std::runtime_error("propagate");
+                    }
+                }
+                return true;
+            }
+            void undoLevel(Solver&) override {
+                if (std::exchange(undone, true)) {
+                    throw std::runtime_error("undo");
+                }
+            }
+            Literal lit;
+            bool    undone{false};
+        } thrower;
+        LitVec assume{asp.getLiteral(1), asp.getLiteral(2)};
+        thrower.lit  = assume[0];
+        auto& master = *libclasp.ctx.master();
+        master.addPost(&thrower);
+        auto solve = [&] {
+            auto h = libclasp.solve(mode, assume);
+            while (mode == SolveMode::yield && h.next()) {}
+            std::ignore = h.get();
+        };
+        std::string error;
+        try {
+            solve();
+        }
+        catch (const std::exception& e) {
+            error = e.what();
+        }
+        master.removePost(&thrower);
+        // with several threads, the others might be done before the master propagates its assumptions
+        REQUIRE((error == "propagate" || (error.empty() && libclasp.ctx.concurrency() > 1)));
+        REQUIRE_FALSE(libclasp.solving());
+        REQUIRE(master.decisionLevel() == 0);
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 6);
+    }
     SECTION("testErrorOnHandleDestruction") {
         config.solve.numModels = 0;
         lpAdd(libclasp.startAsp(config, true), "{a;b}.");

@@ -355,40 +355,73 @@ bool SolveAlgorithm::attach(Enumerator& en, SharedContext& ctx, ModelHandler* on
     discardVec(core_);
     return true;
 }
-void SolveAlgorithm::detach() {
-    if (ctx_) {
-        if (enum_->enumerated() == 0 && not interrupted()) {
-            Solver* s    = ctx_->master();
-            Literal step = ctx_->stepLiteral();
-            s->popRootLevel(s->rootLevel());
-            core_.clear();
-            for (auto lit : path_) {
-                if (s->isTrue(lit) || lit == step) {
-                    continue;
-                }
-                if (not s->isTrue(step) && not s->pushRoot(step)) {
-                    break;
-                }
-                core_.push_back(lit);
-                if (not s->pushRoot(lit)) {
-                    if (not s->isFalse(lit)) {
-                        core_.clear();
-                        s->resolveToCore(core_);
-                        if (not core_.empty() && core_.front() == step) {
-                            core_.front() = core_.back();
-                            core_.pop_back();
-                        }
-                    }
-                    break;
+void SolveAlgorithm::computeUnsatCore() {
+    Solver* s    = ctx_->master();
+    Literal step = ctx_->stepLiteral();
+    s->popRootLevel(s->rootLevel());
+    core_.clear();
+    for (bool top = true; auto lit : path_) {
+        if (s->isTrue(lit) || lit == step) {
+            continue;
+        }
+        if (std::exchange(top, false)) {
+            // A stopped search can leave level 0 partially propagated: finish it before adding levels.
+            if (s->hasConflict() || not s->propagate()) {
+                break;
+            }
+            if (s->isTrue(lit)) {
+                continue;
+            }
+        }
+        if (not s->isTrue(step) && not s->pushRoot(step)) {
+            break;
+        }
+        core_.push_back(lit);
+        if (not s->pushRoot(lit)) {
+            if (not s->isFalse(lit)) {
+                core_.clear();
+                s->resolveToCore(core_);
+                if (not core_.empty() && core_.front() == step) {
+                    core_.front() = core_.back();
+                    core_.pop_back();
                 }
             }
-            s->popRootLevel(s->rootLevel());
+            break;
+        }
+    }
+    s->popRootLevel(s->rootLevel());
+}
+void SolveAlgorithm::detach(bool core) {
+    if (ctx_) {
+        std::exception_ptr error;
+        if (core && enum_->enumerated() == 0 && not interrupted()) {
+            try {
+                computeUnsatCore();
+            }
+            catch (...) { // propagation can fail - finish detaching before reporting the error
+                error = std::current_exception();
+                core_.clear();
+                // NOTE: Undoing levels can fail, too. Each further error is dropped but still removes a level.
+                auto* s = ctx_->master();
+                for (auto last = UINT32_MAX; s->decisionLevel() < last;) {
+                    last = s->decisionLevel();
+                    try {
+                        s->popRootLevel(s->rootLevel());
+                        break;
+                    }
+                    catch (...) { // NOLINT(bugprone-empty-catch)
+                    }
+                }
+            }
         }
         doDetach();
         ctx_->master()->stats.addCpuTime(ThreadTime::diffTime(time_));
         onModel_ = nullptr;
         ctx_     = nullptr;
         path_    = {};
+        if (error) {
+            std::rethrow_exception(error);
+        }
     }
 }
 bool SolveAlgorithm::hasLimit(const Model& m) const {
@@ -406,11 +439,19 @@ bool SolveAlgorithm::hasLimit(const Model& m) const {
     return false;
 }
 bool SolveAlgorithm::solve(Enumerator& en, SharedContext& ctx, LitView assume, ModelHandler* onModel) {
-    POTASSCO_SCOPE_EXIT({ detach(); });
     if (not attach(en, ctx, onModel)) {
         return last_ != value_false;
     }
-    return doSolve(ctx, path_ = Path::borrow(assume));
+    bool more = false;
+    try {
+        more = doSolve(ctx, path_ = Path::borrow(assume));
+    }
+    catch (...) {
+        detach(false);
+        throw;
+    }
+    detach(true);
+    return more;
 }
 
 void SolveAlgorithm::start(Enumerator& en, SharedContext& ctx, LitView assume, ModelHandler* onModel) {
@@ -437,8 +478,14 @@ bool SolveAlgorithm::next() {
 bool SolveAlgorithm::more() const { return last_ != value_false; }
 void SolveAlgorithm::stop() {
     if (ctx_) {
-        doStop();
-        detach();
+        try {
+            doStop();
+        }
+        catch (...) {
+            detach(false);
+            throw;
+        }
+        detach(true);
     }
 }
 bool SolveAlgorithm::reportModel(Solver& s, bool sym) const {

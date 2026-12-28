@@ -255,7 +255,8 @@ protected:
 private:
     bool reportModel(Solver& s, bool sym) const;
     bool attach(Enumerator& en, SharedContext& ctx, ModelHandler* onModel);
-    void detach();
+    void detach(bool core);
+    void computeUnsatCore();
 
     SolveLimits    limits_;
     SharedContext* ctx_;
