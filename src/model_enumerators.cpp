@@ -73,12 +73,16 @@ void ModelEnumerator::RecordFinder::addDecisionNogood(const Solver& s) {
             solution.push_back(~d);
         }
         else if (d != s.tagLiteral()) {
+            // Aux vars can't be part of the nogood but problem vars from any level can depend on this decision.
             // Todo: set of vars could be reduced to those having the aux var in their reason set.
-            for (auto level = s.levelLits(x); Literal lit : level.subspan(1)) {
-                if (not s.auxVar(lit.var())) {
-                    solution.push_back(~lit);
+            solution.clear();
+            // NOTE: Eliminated variables have a value but are not part of the assignment.
+            for (auto p : s.trailView(s.levelStart(1))) {
+                if (not s.auxVar(p.var())) {
+                    solution.push_back(~p);
                 }
             }
+            break;
         }
     }
 }
