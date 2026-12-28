@@ -333,11 +333,38 @@ bool ParallelSolve::beginSolve(SharedContext& ctx, LitView path) {
     allocThread(master_id, *ctx.master());
     for ([[maybe_unused]] auto i : irange(ctx.concurrency() - 1)) {
         uint32_t id = shared_->nextId++;
-        allocThread(id, *ctx.solver(id));
-        // start in new thread
-        thread_[id]->setThread(Clasp::mt::thread(std::mem_fn(&ParallelSolve::solveParallel), this, id));
+        try {
+            allocThread(id, *ctx.solver(id));
+            // start in new thread
+            thread_[id]->setThread(Clasp::mt::thread(std::mem_fn(&ParallelSolve::solveParallel), this, id));
+        }
+        catch (...) {
+            cancelStart(id);
+            throw;
+        }
     }
     return true;
+}
+// Stops and joins the threads with ids in [1, endId) because some other thread could not be started.
+void ParallelSolve::cancelStart(uint32_t endId) {
+    {
+        // The started threads wait for the missing ones in the initial sync.
+        // NOTE: Threads can leave as soon as the terminate flag is set, hence the number of threads must be adjusted
+        //       (and not assigned) before that.
+        unique_lock lock(shared_->workM);
+        shared_->threads -= shared_->ctx->concurrency() - (endId - 1);
+        shared_->setControl(SharedData::terminate_flag);
+        shared_->notifyWaitingThreads(&lock);
+    }
+    for (auto i : irange(1u, shared_->nextId)) {
+        if (thread_[i]) {
+            thread_[i]->join();
+            destroyThread(i);
+        }
+    }
+    shared_->nextId    = 1;
+    shared_->generator = nullptr;
+    shared_->ctx->distributor.reset(nullptr);
 }
 
 void ParallelSolve::setIntegrate(uint32_t grace, uint8_t filter) {
@@ -415,7 +442,14 @@ void ParallelSolve::doStart(SharedContext& ctx, LitView assume) {
     if (beginSolve(ctx, assume)) {
         // start computation in new thread
         shared_->generator = std::make_unique<SharedData::Generator>();
-        thread_[master_id]->setThread(Clasp::mt::thread(std::mem_fn(&ParallelSolve::solveParallel), this, master_id));
+        try {
+            thread_[master_id]->setThread(
+                Clasp::mt::thread(std::mem_fn(&ParallelSolve::solveParallel), this, master_id));
+        }
+        catch (...) {
+            cancelStart(shared_->nextId);
+            throw;
+        }
     }
 }
 auto ParallelSolve::doNext(Val_t) -> Val_t {

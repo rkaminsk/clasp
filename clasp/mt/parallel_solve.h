@@ -166,6 +166,7 @@ private:
     void destroyThread(uint32_t id);
     void allocThread(uint32_t id, Solver& s);
     void joinThreads();
+    void cancelStart(uint32_t endId);
     // -------------------------------------------------------------------------------------------
     // Algorithm steps
     void setIntegrate(uint32_t grace, uint8_t filter);
