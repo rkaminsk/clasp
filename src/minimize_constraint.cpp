@@ -543,6 +543,9 @@ bool DefaultMinimize::integrateBound(Solver& s) {
 // Loads bounds from the shared data object and (optionally) applies
 // the current step to get the next tentative bound to check.
 bool DefaultMinimize::updateBounds(bool applyStep) {
+    // Any bound can change below, hence the current sum must be compared from scratch.
+    actLev_ = 0;
+    pos_    = shared_->lits;
     for (;;) {
         const uint32_t seq    = shared_->generation();
         const Wsum_t*  upper  = shared_->upper();
@@ -589,6 +592,7 @@ bool DefaultMinimize::updateBounds(bool applyStep) {
                 }
                 if (u == l) { // done with the current level?
                     bound[i] = u;
+                    std::fill(bound + i + 1, bound + size_, SharedData::maxBound()); // no steps yet
                     stepInit(++appLev);
                     continue;
                 }
@@ -609,8 +613,6 @@ bool DefaultMinimize::updateBounds(bool applyStep) {
             }
             assert(step_.size != 0);
             bound[i] = u - step_.size;
-            actLev_  = 0;
-            pos_     = shared_->lits;
         }
         if (seq == shared_->generation()) {
             break;
