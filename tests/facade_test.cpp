@@ -4525,6 +4525,27 @@ TEST_CASE("Clingo propagator with facade", "[facade][propagator]") {
         REQUIRE(libclasp.solve().sat());
         REQUIRE(checks != 0);
     }
+    SECTION("test auxiliary variable true on level 0 with several solvers") {
+        auto done    = false;
+        prop.onInit  = [&](const auto&, TestPropagator::Init& init) {
+            init.setCheckMode(Potassco::PropagatorCheckMode::fixpoint);
+        };
+        prop.onCheck = [&](const auto& ass, PropagatorControl& ctl) {
+            if (ass.level() == 0 && not std::exchange(done, true)) {
+                std::ignore = ctl.addWeightConstraint(ctl.addVariable(), {}, 0, 0);
+            }
+        };
+        config.solve.numModels = 0;
+        auto& asp              = libclasp.startAsp(config, false);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2;x3}.\n"
+                   ":- x1, x2, x3.\n");
+        libclasp.ctx.setConcurrency(2);
+        libclasp.prepare();
+        auto& other = libclasp.ctx.pushSolver();
+        REQUIRE(libclasp.ctx.attach(other));
+        REQUIRE(other.numAssignedVars() <= other.numVars());
+    }
     SECTION("test add variables while computing consequences") {
         auto checks  = 0;
         prop.onCheck = [&](const auto&, PropagatorControl& ctl) {

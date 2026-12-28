@@ -1218,13 +1218,17 @@ bool SharedContext::attach(Solver& other) {
     if (other.hasConflict()) {
         return false;
     }
-    for (auto x : master()->trailView()) {
+    // number of literals the master already simplified with, not counting its auxiliary literals
+    uint32_t simplified = 0;
+    for (uint32_t pos = 0; auto x : master()->trailView()) {
+        bool done = pos++ < master()->lastSimp_;
         if (master()->auxVar(x.var())) {
             continue;
         }
         if (Antecedent null; not other.force(x, null)) {
             return false;
         }
+        simplified += static_cast<uint32_t>(done);
     }
     for (Var_t v = satPrepro.get() ? lastVar + 1 : var_max, end = numVars(); v <= end; ++v) {
         if (eliminated(v) && other.value(v) == value_free) {
@@ -1232,7 +1236,7 @@ bool SharedContext::attach(Solver& other) {
         }
     }
     if (other.constraints_.empty()) {
-        other.lastSimp_ = master()->lastSimp_;
+        other.lastSimp_ = simplified;
     }
     // 2. clone & attach constraints
     if (not other.cloneDB(master()->constraints_)) {
