@@ -859,6 +859,8 @@ void ParallelHandler::detach(SharedContext& ctx, bool) {
     handleTerminateMessage();
     ctx.report("detach", solver_);
     if (solver_->sharedContext() == &ctx) {
+        // NOTE: The master holds the problem and therefore must not be reset. Hence, its clauses have to be detached.
+        auto resetSolver = error() && solver_ != ctx.master();
         // Notify constraints and propagators about undone levels - even if the solver is reset afterwards.
         // NOTE: The search already failed, hence further errors are dropped. Each one still removes a level.
         for (auto last = UINT32_MAX; error() && solver_->decisionLevel() < last;) {
@@ -870,9 +872,9 @@ void ParallelHandler::detach(SharedContext& ctx, bool) {
             catch (...) { // NOLINT(bugprone-empty-catch)
             }
         }
-        clearDB(not error() ? solver_ : nullptr);
+        clearDB(not resetSolver ? solver_ : nullptr);
         ctx.report("detached db", solver_);
-        ctx.detach(*solver_, error() != 0);
+        ctx.detach(*solver_, resetSolver);
         ctx.report("detached ctx", solver_);
     }
 }

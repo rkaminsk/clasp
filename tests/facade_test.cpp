@@ -2856,6 +2856,50 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE(libclasp.solve().sat());
         REQUIRE(libclasp.summary().numEnum == 4);
     }
+    SECTION("testParallelErrorInMaster") {
+        auto numThreads        = GENERATE(1u, 4u);
+        auto mode              = GENERATE(SolveMode::def, SolveMode::yield);
+        auto update            = GENERATE(ClaspFacade::update_solve, ClaspFacade::update_program);
+        config.solve.numModels = 0;
+        config.solve.setSolvers(numThreads);
+        config.solve.algorithm.mode = GENERATE(ParallelSolveOptions::Algorithm::mode_compete,
+                                               ParallelSolveOptions::Algorithm::mode_split);
+        lpAdd(libclasp.startAsp(config, true), "{a;b;c;d;e;f}.");
+        libclasp.prepare();
+        // fail in master once it has something to propagate
+        struct Thrower : PostPropagator {
+            [[nodiscard]] uint32_t priority() const override { return priority_class_general; }
+            bool                   propagateFixpoint(Solver& s, PostPropagator*) override {
+                if (enabled && s.decisionLevel() > 1) {
+                    throw std::runtime_error("propagate");
+                }
+                return true;
+            }
+            bool enabled{true};
+        } thrower;
+        auto& master = *libclasp.ctx.master();
+        master.addPost(&thrower);
+        auto failed = false;
+        try {
+            if (auto h = libclasp.solve(mode); mode == SolveMode::yield) {
+                while (h.next()) {}
+                std::ignore = h.get();
+            }
+        }
+        catch (const std::runtime_error& e) {
+            failed = true;
+            REQUIRE(std::string_view(e.what()) == "propagate");
+        }
+        // with several threads, the others might be done before the master has to propagate something
+        REQUIRE((failed || numThreads > 1));
+        thrower.enabled = false;
+        master.removePost(&thrower);
+        REQUIRE_FALSE(libclasp.solving());
+        libclasp.update(update);
+        libclasp.prepare();
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 64);
+    }
     SECTION("testParallelErrorUndoesLevels") {
         enum class Fail { propagate, propagate_and_undo, undo };
         struct Prop : PostPropagator {
@@ -2901,6 +2945,11 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         catch (const std::runtime_error&) {
         }
         REQUIRE(open == 0);
+        if (thread == 0) { // the propagator of the other solver is destroyed if there was an error
+            prop->enabled = false;
+            REQUIRE(libclasp.solve().sat());
+            REQUIRE(libclasp.summary().numEnum == 64);
+        }
     }
     SECTION("testInterruptAsyncHang") {
         config.solve.numModels = 0;
