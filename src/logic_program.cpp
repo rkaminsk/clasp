@@ -1487,9 +1487,11 @@ void LogicProgram::transformIntegrity(uint32_t nAtoms, uint32_t maxAux) {
                 upStat(BodyType::count, -1);
                 tr.transform(Rule::sum(HeadType::disjunctive, {}, temp.sum()));
                 setFrozen(true);
-                // propagate integrity condition to new rules
-                propagate(true);
                 b->markRemoved();
+                // propagate integrity condition to new rules
+                if (not propagate(true)) {
+                    return; // conflict - the program graph is no longer consistent
+                }
             }
             temp.clear();
         }
@@ -1615,6 +1617,10 @@ void LogicProgram::prepareProgram(bool checkSccs) {
     if (opts_.erMode == mode_transform_integ || opts_.erMode == mode_transform_dynamic) {
         nAtoms -= startAtom();
         transformIntegrity(nAtoms, std::min(15000u, nAtoms * 2));
+        if (hasConflict()) {
+            // propagating the transformed constraints failed - the program graph is no longer consistent
+            return;
+        }
     }
     addMinimize();
     uint32_t sccs = 0;

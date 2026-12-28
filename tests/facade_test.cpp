@@ -1978,6 +1978,18 @@ TEST_CASE("Facade", "[facade]") {
             CHECK(libclasp.summary().numEnum == 1);
         }
     }
+    SECTION("testConflictInTransformIntegrity") {
+        config.asp.erMode = Asp::LogicProgram::mode_transform_integ;
+        auto& asp         = libclasp.startAsp(config, false);
+        lpAdd(asp, "{x_1}.\n"
+                   ":- 2 {x_2, x_1, x_3, not x_4}.\n"
+                   "x_1 :- x_5.\n"
+                   "x_3.\n"
+                   "x_5 | x_2 :- 1 {x_2, not x_4, x_4}.\n"
+                   "x_4 :- x_6.\n"
+                   "x_4 | x_6 :- 1 {x_2, x_4, not x_6}.\n");
+        CHECK(libclasp.solve().unsat());
+    }
     SECTION("testIncConflictInSimplifyIsNotLost") {
         config.solve.numModels = 0;
         auto iters             = GENERATE(0u, 1u, 5u);
