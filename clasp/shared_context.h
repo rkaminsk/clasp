@@ -535,7 +535,7 @@ private:
         [[nodiscard]] bool empty() const {
             return ImpListBase::empty() && learnt.load(mt::memory_order_acquire) == static_cast<Block*>(nullptr);
         }
-        bool addLearnt(Literal q, Literal r, bool allowFail);
+        void addLearnt(Literal q, Literal r);
         void resetLearnt(bool merge = false);
         void reset();
         //

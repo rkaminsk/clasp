@@ -179,15 +179,15 @@ void ShortImplicationsGraph::ImplicationList::reset() {
     resetLearnt();
 }
 
-bool ShortImplicationsGraph::ImplicationList::addLearnt(Literal q, Literal r, bool allowFail) {
+void ShortImplicationsGraph::ImplicationList::addLearnt(Literal q, Literal r) {
     Literal  nc[2] = {q, r};
     uint32_t ns    = 1 + not isSentinel(r);
     nc[ns - 1].flag(); // mark end of clause
-    do {
+    for (;;) {
         if (auto* x = learnt.load(); x == nullptr) {
             auto* n = Block::create(nullptr, nc, ns);
             if (learnt.compare_exchange_strong(x, n)) {
-                return true; // won the race and published our block as first block
+                return; // won the race and published our block as first block
             }
             // some other thread published the first block
             Block::destroy(n);
@@ -197,14 +197,13 @@ bool ShortImplicationsGraph::ImplicationList::addLearnt(Literal q, Literal r, bo
                 auto* t = Block::create(x, nc, ns); // x is full and remains locked forever
                 learnt.store(t);                    // publish new (unlocked) block
             }
-            return true;
+            return;
         }
         else {
             // some other thread is currently adding to this list...
             mt::this_thread::yield();
         }
-    } while (allowFail);
-    return false;
+    }
 }
 
 bool ShortImplicationsGraph::ImplicationList::hasLearnt(Literal q, Literal r) const {
@@ -304,15 +303,17 @@ bool ShortImplicationsGraph::add(LitView lits, bool learnt) {
                 std::swap(r, q);
             }
         }
-        while (not getList(~p).hasLearnt(q, r) && (not tern || not getList(~q).hasLearnt(p, r))) {
-            if (getList(~p).addLearnt(q, r, false)) {
-                getList(~q).addLearnt(p, r, true);
-                if (tern) {
-                    getList(~r).addLearnt(p, q, true);
-                }
-                std::ignore = mt::fetch_add_atomic((tern ? tern_ : bin_)[1], 1u, mt::memory_order_relaxed);
-                return true;
+        // NOTE: Other threads rely on a clause (and drop their own copy) as soon as it is found here. Hence, the list of the
+        //       smallest literal must be updated last and only complete clauses may be considered: for the list of q,
+        //       these are the binary clauses over q and r. Adding a clause more than once is harmless.
+        if (not getList(~p).hasLearnt(q, r) && (not tern || not getList(~q).hasLearnt(r))) {
+            if (tern) {
+                getList(~r).addLearnt(p, q);
             }
+            getList(~q).addLearnt(p, r);
+            getList(~p).addLearnt(q, r);
+            std::ignore = mt::fetch_add_atomic((tern ? tern_ : bin_)[1], 1u, mt::memory_order_relaxed);
+            return true;
         }
     }
 #endif

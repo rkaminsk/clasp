@@ -35,7 +35,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <atomic>
 #include <set>
+#include <thread>
 
 namespace Clasp::Test {
 using namespace Clasp::mt;
@@ -2832,6 +2834,30 @@ TEST_CASE("Solver mt", "[core][mt]") {
         }
     }
 #if CLASP_HAS_THREADS
+    SECTION("testBtigSharedLearntConcurrentAdd") {
+        // once add() returns, the clause must be complete - even if it is (also) added by another thread
+        constexpr auto numClauses = 20000u;
+        auto           graph      = ShortImplicationsGraph();
+        graph.resize((numClauses + 3) * 2);
+        graph.markShared(true);
+        std::atomic<uint32_t> arrived{0}, incomplete{0};
+        auto                  run = [&]() {
+            for (auto i : irange(numClauses)) {
+                LitVec clause{posLit(i + 1), posLit(i + 2), posLit(i + 3)};
+                for (++arrived; arrived < 2 * (i + 1);) { std::this_thread::yield(); } // start together
+                graph.add(clause, true);
+                for (auto x : clause) {
+                    incomplete += graph.forEach(~x, [&](Literal, Literal q, Literal r) {
+                        return std::ranges::find(clause, q) == clause.end() || std::ranges::find(clause, r) == clause.end();
+                    });
+                }
+            }
+        };
+        Clasp::mt::thread other(run);
+        run();
+        other.join();
+        CHECK(incomplete == 0);
+    }
 #endif
     SECTION("testBtigSharedLearntRemove") {
         auto graph = ShortImplicationsGraph();
