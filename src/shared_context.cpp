@@ -966,6 +966,15 @@ bool SharedContext::unfreezeStep() {
         }
         s.endStep(lastTopLevel_, configuration()->solver(s.id()));
     }
+    // The implication graph can't be simplified while it is shared, hence remove all binary/ternary clauses that were
+    // satisfied during the step. This includes clauses tagged with the (soon to be reused) step literal.
+    if (master()->decisionLevel() == 0) {
+        for (auto p : master()->trailView(lastTopLevel_)) {
+            if (p.id() < btig_.size()) {
+                btig_.removeTrue(*master(), p);
+            }
+        }
+    }
     if (tag) {
         if (not validVar(tag + 1)) {
             // the step literal was added last - drop it from the problem/assignment

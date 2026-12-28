@@ -424,7 +424,7 @@ auto Solver::popVars(uint32_t num, bool popLearnt, ConstraintVec* popAux) -> Lit
     else {
         popRootLevel((rootLevel() - dl) + 1);
         if (dl == 0) { // top-level has aux vars - cleanup manually
-            auto j      = shared_->numUnary();
+            auto j      = 0u; // the step var might have been assigned during setup
             auto nUnits = assign_.units(), nFront = assign_.front, nSimps = lastSimp_;
             for (auto i = j, end = size32(assign_.trail), endUnits = nUnits, endFront = nFront, endSimps = lastSimp_;
                  i != end; ++i) {
