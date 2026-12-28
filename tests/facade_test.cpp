@@ -3207,6 +3207,30 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE(libclasp.solve().sat());
         REQUIRE(libclasp.summary().numEnum == 4);
     }
+    SECTION("testEliminatedVarsInNewSolver") {
+        auto threads           = GENERATE(1u, 2u);
+        config.solve.numModels = 0;
+        config.solve.setSolvers(threads);
+        config.satPre.type = SatPreParams::sat_pre_ve;
+        lpAdd(libclasp.startAsp(config, true), "{p;q}. {r} :- p, q.");
+        libclasp.prepare();
+        REQUIRE(libclasp.ctx.numEliminatedVars() > 0);
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 5);
+        config.solve.setSolvers(4);
+        config.prepared = false;
+        libclasp.update();
+        libclasp.prepare();
+        REQUIRE(libclasp.ctx.concurrency() == 4);
+        for (auto i : irange(1u, 4u)) {
+            const auto& s = *libclasp.ctx.solver(i);
+            REQUIRE(libclasp.ctx.attach(i));
+            CAPTURE(i);
+            REQUIRE(s.numFreeVars() == libclasp.ctx.master()->numFreeVars());
+        }
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 5);
+    }
     SECTION("testParallelErrorInMaster") {
         auto numThreads        = GENERATE(1u, 4u);
         auto mode              = GENERATE(SolveMode::def, SolveMode::yield);

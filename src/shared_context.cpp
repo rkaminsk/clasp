@@ -1214,7 +1214,6 @@ bool SharedContext::attach(Solver& other) {
     }
     initStats(other);
     // 1. clone vars & assignment
-    Var_t lastVar = other.numVars();
     other.startInit(size32(master()->constraints_), configuration()->solver(other.id()));
     if (other.hasConflict()) {
         return false;
@@ -1231,7 +1230,8 @@ bool SharedContext::attach(Solver& other) {
         }
         simplified += static_cast<uint32_t>(done);
     }
-    for (Var_t v = satPrepro.get() ? lastVar + 1 : var_max, end = numVars(); v <= end; ++v) {
+    // NOTE: A solver can already have variables from previous steps in which it was not attached.
+    for (Var_t v = numEliminatedVars() ? 1u : var_max, end = numVars(); v <= end; ++v) {
         if (eliminated(v) && other.value(v) == value_free) {
             other.assign_.eliminate(v);
         }
