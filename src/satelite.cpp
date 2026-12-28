@@ -466,10 +466,9 @@ void SatElite::unmarkAll(LitView lits) {
 // v is eliminated by clause distribution. If bce is enabled,
 // clauses blocked on a literal of v are removed.
 bool SatElite::bceVe(Var_t v, uint32_t maxCnt) {
-    if (ctx().master()->value(v) != value_free) {
+    if (ctx().master()->value(v) != value_free || not allowElim(v)) { // v might have been frozen after it was added
         return true;
     }
-    assert(allowElim(v));
     resCands_.clear();
     // distribute clauses on v
     // check if the number of clauses decreases if we eliminate v
