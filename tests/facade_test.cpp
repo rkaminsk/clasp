@@ -2834,6 +2834,26 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE_THROWS_AS(it.get(), std::runtime_error);
         REQUIRE_FALSE(libclasp.solving());
     }
+    SECTION("testParallelQueryDoesNotAffectNextStep") {
+        auto brave             = GENERATE(true, false);
+        config.solve.numModels = 0;
+        config.solve.setSolvers(4);
+        config.solve.enumMode  = brave ? EnumOptions::enum_brave : EnumOptions::enum_cautious;
+        config.solve.consStrat = EnumOptions::cons_query;
+        for ([[maybe_unused]] auto _ : irange(50u)) {
+            ClaspFacade facade;
+            auto&       asp = facade.startAsp(config, true);
+            lpAdd(asp, "{x1;x2;x3}.\n#output a : x1.\n#output b : x2.\n#output c : x3.\n");
+            facade.prepare();
+            REQUIRE(facade.solve().sat());
+            REQUIRE(facade.summary().model()->numConsequences(facade.ctx).first == (brave ? 3u : 0u));
+            REQUIRE(facade.update());
+            lpAdd(asp, "{x4}.\n#output d : x4.\n");
+            facade.prepare();
+            REQUIRE(facade.solve().sat());
+            REQUIRE(facade.summary().model()->numConsequences(facade.ctx).first == (brave ? 4u : 0u));
+        }
+    }
     SECTION("testErrorWhileComputingCore") {
         // the propagator fails before the first model and then again while the core is computed
         config.solve.numModels = 0;

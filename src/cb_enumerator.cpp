@@ -228,17 +228,18 @@ public:
         }
     }
     bool popQuery(Solver& s) { // NOLINT(readability-make-member-function-const)
-        if (query_ != lit_false && s.value(query_.var()) != value_free) {
-            auto diff = s.rootLevel() - s.level(query_.var());
-            return s.popRootLevel(diff + 1);
-        }
-        return s.popRootLevel(0);
+        // NOTE: A stop conflict temporarily increases the root level, hence restore the original one first.
+        s.clearStopConflict();
+        return s.popRootLevel(query_ != lit_false && s.rootLevel() > base_ ? s.rootLevel() - base_ : 0);
     }
 
 private:
-    LitVec  open_;
-    State*  state_;
-    Literal query_;
+    void doEnd(Solver&) override { query_ = lit_false; } // queries depend on the path
+
+    LitVec   open_;
+    State*   state_;
+    Literal  query_;
+    uint32_t base_{0}; // root level below active query
 };
 // Initializes state with the first model (implicitly stored in s).
 // Let M be the current model stored in s and F \subseteq M the set of facts wrt the global root level.
@@ -275,13 +276,12 @@ void CBConsequences::QueryFinder::initEstimate(const Solver& s) {
 void CBConsequences::QueryFinder::updateEstimate(const Solver& s) {
     assert(state_->hasModel());
     const auto type = state_->type();
-    auto       root = s.level(query_.var());
     auto       j    = open_.begin();
     for (auto x : open_) {
         if (auto xs = state_->get(x); State::open(x, xs)) {
             assert(s.value(x.var()) != value_free && not State::open(~x, xs));
             auto lev    = s.level(x.var());
-            auto fix    = lev < root;
+            auto fix    = query_ != lit_false && lev <= base_;
             auto defVal = type == cautious ? falseValue(x) : trueValue(x);
             if (auto isDef = s.value(x.var()) == defVal; isDef || fix) {
                 if (type == cautious) {
@@ -381,6 +381,7 @@ bool CBConsequences::QueryFinder::doUpdate(Solver& s) {
         // select next query candidate if any
         if (simplifyOpen(s)) {
             query_ = s.heuristic()->selectRange(s, open_);
+            base_  = s.rootLevel();
             // Cautious: solve(~query), i.e. find a witness for query not being a cautious consequence
             // Brave   : solve( query), i.e. find a witness for query being a brave consequence
             return s.pushRoot(state_->type() == cautious ? ~query_ : query_);
