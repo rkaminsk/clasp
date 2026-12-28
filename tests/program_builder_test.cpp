@@ -3421,6 +3421,114 @@ TEST_CASE("Incremental logic program", "[asp]") {
         CHECK(lp.getLiteral(f) == lit_true);
     }
 
+    SECTION("testWriteOldAtomAssigned") {
+        lp.start(ctx);
+        lp.updateProgram();
+        lpAdd(lp, "{a;b}.\n");
+        lp.endProgram();
+        lp.updateProgram();
+        lpAdd(lp, ":- a.\n"
+                  ":- not b.\n");
+        lp.endProgram();
+        std::stringstream str;
+        writeAspif(lp, str);
+        REQUIRE(str.str() == "1 0 0 0 1 1\n"
+                             "1 0 0 0 1 -2\n"
+                             "0\n");
+        ctx.endInit();
+        lp.updateProgram();
+        lpAdd(lp, "{c}.\n");
+        lp.endProgram();
+        str.str("");
+        writeAspif(lp, str);
+        REQUIRE(str.str() == "1 1 1 3 0 0\n"
+                             "0\n"); // do not repeat constraints
+    }
+    SECTION("testWriteFactsAndTerms") {
+        lp.start(ctx);
+        lp.updateProgram();
+        lpAdd(lp, "{a}.\n");
+        lp.addShowTerm(lp.newShowTerm("t1"), Potassco::LitVec{1});
+        lp.addAtomOutput(0, "f1");
+        lp.endProgram();
+        std::stringstream str;
+        writeAspif(lp, str);
+        CHECK(str.str() == "asp 2 0 0 incremental\n"
+                           "1 1 1 1 0 0\n"
+                           "4 1 1 2 f1\n"
+                           "4 2 1 0\n"
+                           "4 1 0 2 t1\n"
+                           "4 2 0 1 1\n"
+                           "0\n");
+        lp.updateProgram();
+        lp.addShowTerm(lp.newShowTerm("t2"), Potassco::LitVec{-1});
+        lp.addAtomOutput(0, "f2");
+        lp.endProgram();
+        str.str("");
+        writeAspif(lp, str);
+        CHECK(str.str() == "4 1 3 2 f2\n"
+                           "4 2 3 0\n"
+                           "4 1 2 2 t2\n"
+                           "4 2 2 1 -1\n"
+                           "0\n");
+    }
+    SECTION("testWriteThawedExternalWithoutRule") {
+        lp.start(ctx);
+        lp.updateProgram();
+        lpAdd(lp, "#external a. [true]\n");
+        lp.endProgram();
+        lp.updateProgram();
+        lpAdd(lp, "a :- b.\n");
+        lp.endProgram();
+        std::stringstream str;
+        writeAspif(lp, str);
+        REQUIRE(str.str() == "5 1 3\n"
+                             "0\n");
+    }
+    SECTION("testWriteThawedExternalWithoutRemainingRule") {
+        // a must not stay external if it gets rules in a later step but none of them is printed
+        auto opts = LogicProgram::AspOptions();
+        SECTION("rule with undefined body") {
+            opts.noEq();
+            lp.start(ctx, opts);
+            lp.updateProgram();
+            lpAdd(lp, "#external a.\n");
+            lp.endProgram();
+            lp.updateProgram();
+            lpAdd(lp, "a :- b.\n");
+            lp.endProgram();
+            std::stringstream str;
+            writeAspif(lp, str);
+            REQUIRE(str.str() == "5 1 3\n"
+                                 "0\n");
+        }
+        SECTION("satisfied disjunction") {
+            lp.start(ctx, opts);
+            lp.updateProgram();
+            lpAdd(lp, "#external a. [true]\n");
+            lp.endProgram();
+            lp.updateProgram();
+            lpAdd(lp, "a | b.\n"
+                      "b :- not b.\n");
+            lp.endProgram();
+            std::stringstream str;
+            writeAspif(lp, str);
+            REQUIRE(str.str().find("5 1 3\n") != std::string::npos);
+        }
+    }
+    SECTION("testWriteThawedExternalFact") {
+        lp.start(ctx);
+        lp.updateProgram();
+        lpAdd(lp, "#external a.\n");
+        lp.endProgram();
+        lp.updateProgram();
+        lpAdd(lp, "a.\n");
+        lp.endProgram();
+        std::stringstream str;
+        writeAspif(lp, str);
+        REQUIRE(str.str() == "1 0 1 1 0 0\n"
+                             "0\n");
+    }
     SECTION("testHeuristicAtomOutOfBounds") {
         lp.start(ctx);
         CHECK_THROWS_AS(lp.addDomHeuristic(LogicProgram::atom_max + 1, DomModType::level, 1, 0), std::overflow_error);

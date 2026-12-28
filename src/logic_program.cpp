@@ -193,7 +193,7 @@ struct LogicProgram::Aux {
     VarVec       external;         // atoms in external directives
     RuleBuilder* lastMin{nullptr}; // last active minimize statement
     uint32_t     show{UINT32_MAX}; // position of first output predicate
-    Range32      showFacts{0, 0};  // start offset + number of output predicates with atom = 0
+    Range32      showFacts{0, 0};  // ids for printing output predicates with atom = 0 as terms
 };
 
 struct LogicProgram::IndexData {
@@ -207,7 +207,7 @@ struct LogicProgram::IndexData {
 };
 
 struct LogicProgram::ShowTerm {
-    explicit ShowTerm(std::string_view str) : name(str) {}
+    ShowTerm(std::string_view str, Id_t idForPrinting) : name(str), printId(idForPrinting) {}
     [[nodiscard]] auto isSat() const -> bool { return condition.size() == 1; }
     [[nodiscard]] auto isUnsat() const -> bool { return condition.empty(); }
     [[nodiscard]] auto isOpen() const -> bool { return condition.size() > 1; }
@@ -217,6 +217,7 @@ struct LogicProgram::ShowTerm {
     }
     Potassco::ConstString name;
     Vector_t<Id_t>        condition;
+    Id_t                  printId;
 };
 LogicProgram::ShowTermView::CondView::CondView(const ShowTerm& t, uint32_t off)
     : c(std::span(t.condition).subspan(off)) {}
@@ -281,7 +282,7 @@ public:
         POTASSCO_CHECK_PRE(id < size32(terms_) && terms_[id] != nullptr, "term not defined");
         return terms_[id]->view();
     }
-    Id_t add(Id_t id, std::string_view str) {
+    Id_t add(Id_t id, std::string_view str, uint32_t& nextPrintId) {
         POTASSCO_CHECK_PRE(id >= size32(terms_) || terms_[id] == nullptr || terms_[id]->name == str,
                            "redefinition of term %u", id);
         if (id == id_max) {
@@ -291,7 +292,7 @@ public:
             terms_.resize(id + 1, nullptr);
         }
         if (terms_[id] == nullptr) {
-            terms_[id] = new ShowTerm(str);
+            terms_[id] = new ShowTerm(str, nextPrintId++);
             sorted_.push_back(id);
         }
         return id;
@@ -366,12 +367,12 @@ public:
             auto* term = terms_.at(termId);
             POTASSCO_ASSERT(pos <= size32(term->condition));
             if (not term->isUnsat() && first) {
-                out.outputTerm(termId, term->name.view());
+                out.outputTerm(term->printId, term->name.view());
             }
             for (auto cube : term->conditions(pos)) {
                 temp.clear();
                 for (auto x : cube) { temp.push_back(Potassco::lit(x)); }
-                out.output(termId, temp);
+                out.output(term->printId, temp);
             }
         }
     }
@@ -501,7 +502,9 @@ void LogicProgram::dispose() {
     discardVec(extended_);
     discardVec(minimize_);
     discardVec(initialSupp_);
-    *auxData_ = Aux();
+    auto numFacts       = auxData_->showFacts.hi;
+    *auxData_           = Aux();
+    auxData_->showFacts = {numFacts, numFacts}; // facts of later steps must not reuse ids
     index_->body.clear();
     index_->disj.clear();
     theory_.reset();
@@ -594,6 +597,9 @@ bool LogicProgram::doUpdateProgram() {
             }
             if (v != value_free) {
                 assignValue(a, v, PrgEdge::noEdge());
+                if (not a->frozen()) {
+                    incData_->fixed.add(i);
+                }
             }
             if (not a->frozen()) {
                 a->setScc(PrgNode::scc_triv);
@@ -610,6 +616,7 @@ bool LogicProgram::doUpdateProgram() {
             if (a->removed()) {
                 a->resetId(i, true);
                 a->setValue(value_false);
+                incData_->fixed.add(i);
             }
         }
         POTASSCO_DEBUG_ASSERT(not a->inUpper());
@@ -696,6 +703,30 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
             }
         }
     }
+    // visit atoms from previous steps that were assigned in this step
+    Potassco::DynamicBitset thawed; // externals that were defined in this step but for which nothing was printed yet
+    if (incData_) {
+        for (auto x : unfreeze()) { thawed.add(x); }
+        for (auto x : auxData_->external) { thawed.remove(x); } // already handled above
+        for (auto i : irange(1u, startAtom())) {
+            const auto* atom = atoms_[i];
+            if (not atom->relevant() || atom->value() == value_free || not inProgram(i) || incData_->fixed.contains(i)) {
+                continue;
+            }
+            if (thawed.contains(i) && atom->isFact()) {
+                out.rule(HeadType::disjunctive, Potassco::toSpan(i), {});
+                thawed.remove(i);
+            }
+            else if (thawed.contains(i) && atom->value() == value_false) { // none of its rules can apply
+                out.external(i, Potassco::TruthValue::release);
+                thawed.remove(i);
+            }
+            else {
+                auto body = atom->value() != value_false ? Potassco::neg(i) : Potassco::lit(i);
+                out.rule(HeadType::disjunctive, {}, Potassco::toSpan(body));
+            }
+        }
+    }
     // visit eq- and assigned atoms
     for (auto i : irange(startAtom(), size32(atoms_))) {
         if (auto* atom = atoms_[i]; atom->eq() || atom->isFact()) {
@@ -738,6 +769,7 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
                         head   = h.node();
                         r.head = Potassco::toSpan(head);
                         outRule(out, r);
+                        thawed.remove(head);
                     }
                     else if (h.isChoice()) {
                         choice.push_back(h.node());
@@ -760,6 +792,7 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
                 r.head = choice;
                 r.ht   = HeadType::choice;
                 outRule(out, r);
+                for (auto a : choice) { thawed.remove(a); }
             }
             if (numDis) {
                 for (auto h : b->heads()) {
@@ -768,11 +801,21 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
                         r.head     = d->atoms();
                         r.ht       = HeadType::disjunctive;
                         outRule(out, r);
+                        for (auto a : d->atoms()) { thawed.remove(a); }
                         if (--numDis == 0) {
                             break;
                         }
                     }
                 }
+            }
+        }
+    }
+    // Externals without any remaining rule would otherwise stay external in the printed program.
+    if (incData_) {
+        for (auto x : unfreeze()) {
+            if (thawed.contains(x)) {
+                out.external(x, Potassco::TruthValue::release);
+                thawed.remove(x);
             }
         }
     }
@@ -793,7 +836,7 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
         out.minimize(min.bound(), ws);
     }
     // visit output atoms
-    for (auto tId = auxData_->showFacts.lo; const auto& x : auxData_->showAtoms(*ctx())) {
+    for (auto tId = frozen() ? auxData_->showFacts.lo : auxData_->showFacts.hi; const auto& x : auxData_->showAtoms(*ctx())) {
         if (auto a = x.user ? x.user : factAtom(); a && isAtom(a) && not signId(a)) {
             out.outputAtom(a, x.name.view());
         }
@@ -926,7 +969,8 @@ Id_t LogicProgram::newShowTerm(std::string_view str, Id_t id) {
         termOutput_  = termPtr.get();
         ctx()->output.add(std::move(termPtr));
     }
-    return termOutput_->add(id, str);
+    // NOTE: Facts without atom are printed as terms, so terms and facts use the same counter for the printed ids.
+    return termOutput_->add(id, str, auxData_->showFacts.hi);
 }
 auto LogicProgram::addShowTerm(Id_t id, Potassco::LitSpan cond) -> LogicProgram& {
     CHECK_NOT_FROZEN();

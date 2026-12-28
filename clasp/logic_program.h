@@ -798,9 +798,11 @@ private:
         // first: last atom of a step, second: true var
         using StepTrue = std::pair<uint32_t, uint32_t>;
         using TrueVec  = Vector_t<StepTrue>;
+        using FixedSet = Potassco::DynamicBitset;
         VarVec        unfreeze;              // list of atoms to unfreeze in this step
         VarVec        doms;                  // list of atom variables with domain modification
         TrueVec       steps;                 // map of steps to true var
+        FixedSet      fixed;                 // atoms whose value was already fixed before this step
         Preprocessor* preprocessor{nullptr}; // active preprocessor
         uint32_t      startScc = 0;          // first valid scc number in this iteration
         bool          first    = true;

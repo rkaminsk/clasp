@@ -1177,6 +1177,9 @@ bool ClaspFacade::read() {
     if (not p.isOpen() || (solved() && not update())) {
         return false;
     }
+    if (config_->onlyPre && program()->frozen() && not ctx.ok()) {
+        return false; // all remaining steps are unsatisfiable, too
+    }
     POTASSCO_CHECK(p.parse(), std::errc::not_supported, "Invalid input stream!");
     if (not p.more()) {
         p.reset();
