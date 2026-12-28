@@ -266,6 +266,12 @@ public:
     [[nodiscard]] bool hasPath() const;
     [[nodiscard]] bool disjointPath() const;
     void               setGpType(GpType t);
+    //! Epoch in which the active guiding path was requested or 0 if there is no path.
+    /*!
+     * \note The path is no longer valid once the search was restarted, i.e. a new epoch was started.
+     */
+    [[nodiscard]] auto pathEpoch() const -> uint32_t { return gp_.epoch; }
+    void               setPathEpoch(uint32_t e) { gp_.epoch = e; }
 
     //! Entry point for solving the given guiding path.
     /*!
@@ -316,6 +322,7 @@ private:
     struct GP {
         uint64_t restart  = UINT64_MAX;             // don't give up before restart number of conflicts
         uint32_t modCount = 0;                      // integration counter for synchronizing models
+        uint32_t epoch    = 0;                      // epoch of path or 0 if there is none
         GpType   type     = ParallelSolve::gp_none; // type of gp
     };
     thread         thread_;     // active thread or empty for master

@@ -2948,6 +2948,31 @@ TEST_CASE("Facade mt", "[facade][mt]") {
             REQUIRE(facade.summary().numEnum == 64);
         }
     }
+    SECTION("testAbandonedRestartKeepsPaths") {
+        // Once a model was found, a pending global restart is abandoned and all threads must continue with their paths.
+        config.solve.numModels         = 0;
+        config.solve.algorithm.mode    = ParallelSolveOptions::Algorithm::mode_split;
+        config.solve.restarts.maxR     = 5;
+        config.solve.restarts.sched    = ScheduleStrategy::fixed(1);
+        config.solve.setSolvers(8);
+        for (auto i : irange(8u)) { config.addSolver(i).search = SolverStrategies::no_learning; }
+        for ([[maybe_unused]] auto _ : irange(150u)) {
+            ClaspFacade facade;
+            lpAdd(facade.startAsp(config, false), "{x1;x2;x3;x4;x5;x6}.\n"
+                                                  "x9 | x13.  x10 | x14.  x11 | x15.  x12 | x16.\n"
+                                                  "x9 :- x17.  x10 :- x17.  x11 :- x17.  x12 :- x17.\n"
+                                                  "x13 :- x17. x14 :- x17. x15 :- x17. x16 :- x17.\n"
+                                                  "x17 :- not x3, not x2, x11.\n"
+                                                  "x17 :- x2, x10.\n"
+                                                  "x17 :- not x2, x9.\n"
+                                                  "x17 :- not x2, x16, x9.\n"
+                                                  "x17 :- x1, x10.\n"
+                                                  "x17 :- not x4, not x2, x14.\n"
+                                                  ":- not x17.\n");
+            REQUIRE(facade.solve().sat());
+            REQUIRE(facade.summary().numEnum == 8);
+        }
+    }
     SECTION("testErrorWhileComputingCore") {
         // the propagator fails before the first model and then again while the core is computed
         config.solve.numModels = 0;

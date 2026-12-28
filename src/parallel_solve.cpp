@@ -49,7 +49,6 @@ struct ParallelSolve::SharedData {
         allow_split_flag       = 64u,  // set if splitting mode is active
         forbid_restart_flag    = 128u, // set if restarts are no longer allowed
         cancel_restart_flag    = 256u, // set if current restart request was cancelled by some thread
-        restart_abandoned_flag = 512u, // set to signal that threads must not give up their gp
     };
     enum Message : uint32_t {
         msg_terminate    = terminate_flag,
@@ -85,7 +84,7 @@ struct ParallelSolve::SharedData {
         discardVec(path);
         maxConflict = globalR.current();
         threads     = nc.concurrency();
-        waiting     = 0;
+        released    = nextTicket;
         errorSet    = 0;
         initVec     = 0;
         ctx         = &nc;
@@ -159,32 +158,47 @@ struct ParallelSolve::SharedData {
     }
     void notifyWaitingThreads(unique_lock<mutex>* lock = nullptr, int n = 0) {
         assert(not lock || lock->owns_lock());
-        if (lock) {
-            lock->unlock();
+        unique_lock<mutex> temp;
+        if (not lock) {
+            temp = unique_lock(workM);
+            lock = &temp;
         }
-        else {
-            unique_lock preventLostWakeup(workM);
+        // NOTE: Released threads must no longer count as waiting - even if it takes some time until they actually run.
+        //       Otherwise, other threads could draw wrong conclusions, e.g. that there is no work left.
+        if (n != 1) {
+            released = nextTicket;
         }
-        n == 1 ? workCond.notify_one() : workCond.notify_all();
+        else if (released != nextTicket) {
+            ++released;
+        }
+        lock->unlock();
+        workCond.notify_all();
     }
     bool enterWait(unique_lock<mutex>& lock) {
         assert(lock.owns_lock());
-        if ((waiting + 1) >= threads) {
+        if ((nextTicket - released) + 1 >= threads) {
             return false;
         }
-        ++waiting;
-        workCond.wait(lock);
-        --waiting;
+        auto ticket = nextTicket++;
+        workCond.wait(lock, [&] { return static_cast<int32_t>(released - ticket) > 0; });
         return true;
     }
+    // Returns true in the last thread, which then has to complete the sync by calling syncDone().
     bool waitSync() {
-        for (unique_lock lock(workM); synchronize();) {
+        unique_lock lock(workM);
+        // NOTE: There might already be a new sync once this thread is running again.
+        for (auto current = syncId; synchronize() && current == syncId;) {
             if (not enterWait(lock)) {
                 assert(synchronize());
                 return true;
             }
         }
         return false;
+    }
+    void syncDone() {
+        unique_lock lock(workM);
+        ++syncId;
+        notifyWaitingThreads(&lock);
     }
     auto leaveAlgorithm() -> uint32_t {
         assert(threads);
@@ -230,13 +244,16 @@ struct ParallelSolve::SharedData {
     mutex                 workM;          // work-mutex
     ConditionVar          workCond;       // work-condition
     PathQ                 workQ;          // work-queue (must be protected by workM)
-    uint32_t              waiting{0};     // number of worker threads waiting on workCond
+    uint32_t              nextTicket{0};  // next ticket for waiting on workCond (must be protected by workM)
+    uint32_t              released{0};    // threads with a smaller ticket may continue (must be protected by workM)
+    uint32_t              syncId{0};      // number of completed syncs (must be protected by workM)
     uint32_t              nextId{1};      // next solver id to use
     std::atomic<uint32_t> threads{0};     // number of threads in the algorithm
     std::atomic<int>      workReq{0};     // > 0: someone needs work
     std::atomic<uint32_t> restartReq{0};  // == numThreads(): restart
     std::atomic<uint32_t> control{0};     // set of active message flags
     std::atomic<uint32_t> modCount{0};    // counter for synchronizing models
+    std::atomic<uint32_t> epoch{0};       // incremented whenever search is (re-)started from the initial path
     std::exception_ptr    error{nullptr}; // global exception
 };
 
@@ -600,6 +617,11 @@ bool ParallelSolve::requestWork(Solver& s, Path& out) {
     using enum SharedData::WorkResult;
     auto work = retry;
     for (int popped = 0; not shared_->terminate();) {
+        if (work == path && thread_[s.id()]->pathEpoch() != shared_->epoch) {
+            // search was restarted before we could start with the path
+            work = retry;
+            out  = {};
+        }
         // only clear path and stop conflict - we don't propagate() here
         // because we would then have to handle any eventual conflicts
         if (++popped == 1 && not s.popRootLevel(s.rootLevel())) {
@@ -613,6 +635,7 @@ bool ParallelSolve::requestWork(Solver& s, Path& out) {
         }
         else if (work = work != path ? shared_->requestWork(s, out) : work; work == path) {
             assert(s.decisionLevel() == 0);
+            thread_[s.id()]->setPathEpoch(shared_->epoch);
             // got new work from work-queue
             // propagate any new facts before starting new work
             if (s.simplify()) {
@@ -658,7 +681,6 @@ bool ParallelSolve::waitOnSync(const Solver& s) {
     if (not thread_[s.id()]->handleRestartMessage()) {
         shared_->setControl(SharedData::cancel_restart_flag);
     }
-    bool hasPath   = thread_[s.id()]->hasPath();
     bool tentative = enumerator().tentative();
     if (shared_->waitSync()) {
         // last man standing - complete synchronization request
@@ -678,11 +700,8 @@ bool ParallelSolve::waitOnSync(const Solver& s) {
         else if (shared_->maxConflict != UINT64_MAX && not shared_->allowRestart()) {
             shared_->maxConflict = UINT64_MAX;
         }
-        if (init) {
+        if (init || (tentative && shared_->complete())) {
             initQueue();
-        }
-        else {
-            shared_->setControl(SharedData::restart_abandoned_flag);
         }
         if (tentative && shared_->complete()) {
             if (enumerator().commitComplete()) {
@@ -694,14 +713,17 @@ bool ParallelSolve::waitOnSync(const Solver& s) {
             }
         }
         shared_->clearControl(SharedData::msg_split | SharedData::msg_sync_restart |
-                              SharedData::restart_abandoned_flag | SharedData::cancel_restart_flag);
+                              SharedData::cancel_restart_flag);
         shared_->syncT.lap();
         shared_->reportCompleted(s, MessageEvent::sync, shared_->syncT.elapsed());
         assert(not shared_->synchronize());
         // wake up all blocked threads
-        shared_->notifyWaitingThreads();
+        shared_->syncDone();
     }
-    return shared_->terminate() || (hasPath && not shared_->hasControl(SharedData::restart_abandoned_flag));
+    // NOTE: This thread might continue long after the synchronization was completed. Hence, we must not rely on any
+    //       (transient) flag to decide whether the active path is still valid.
+    auto epoch = thread_[s.id()]->pathEpoch();
+    return shared_->terminate() || (epoch && epoch != shared_->epoch);
 }
 
 // If guiding path scheme is active only one
@@ -712,11 +734,16 @@ bool ParallelSolve::waitOnSync(const Solver& s) {
 //  heuristic for initial splits?
 void ParallelSolve::initQueue() {
     shared_->clearQueue();
-    if (shared_->allowSplit() && modeSplit_ && not enumerator().supportsSplitting(*shared_->ctx)) {
+    // NOTE: Once terminated, threads might already be detaching from their solvers.
+    if (not shared_->terminate() && shared_->allowSplit() && modeSplit_ &&
+        not enumerator().supportsSplitting(*shared_->ctx)) {
         shared_->ctx->warn("Selected strategies imply Mode=compete.");
         shared_->clearControl(SharedData::allow_split_flag);
         shared_->setControl(SharedData::forbid_restart_flag);
         modeSplit_ = false;
+    }
+    if (++shared_->epoch == 0) { // 0 is reserved
+        ++shared_->epoch;
     }
     shared_->initVec = UINT64_MAX;
     assert(shared_->allowSplit() || shared_->hasControl(SharedData::forbid_restart_flag));
@@ -957,7 +984,7 @@ auto ParallelHandler::solveGP(BasicSolve& solve, GpType type, uint64_t restart) 
     auto    res = value_free;
     Solver& s   = solve.solver();
     auto    fin = false;
-    gp_         = {.restart = restart, .modCount = 0, .type = type};
+    gp_         = {.restart = restart, .modCount = 0, .epoch = gp_.epoch, .type = type};
     assert(act_ == 0 && hasPath());
     do {
         win_ = 0;
