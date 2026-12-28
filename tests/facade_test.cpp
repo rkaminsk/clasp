@@ -4469,6 +4469,28 @@ TEST_CASE("Clingo propagator with facade", "[facade][propagator]") {
             REQUIRE(nv == libclasp.ctx.master()->numVars());
         }
     }
+    SECTION("test eliminated variables do not count as unassigned") {
+        uint32_t checks       = 0;
+        prop.onInit           = [&](const auto&, TestPropagator::Init& init) {
+            init.setCheckMode(Potassco::PropagatorCheckMode::total);
+        };
+        prop.onCheck          = [&](const auto& ass, PropagatorControl&) {
+            ++checks;
+            REQUIRE(ass.isTotal());
+            REQUIRE(ass.unassigned() == 0);
+        };
+        config.solve.numModels = 1;
+        config.satPre.type     = SatPreParams::sat_pre_ve;
+        auto& asp              = libclasp.startAsp(config, false);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2;x3}.\n"
+                   "x4 :- x1, x2.\n"
+                   "x4 :- x3.\n");
+        libclasp.prepare();
+        REQUIRE(libclasp.ctx.numEliminatedVars() != 0);
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(checks != 0);
+    }
     SECTION("testAuxVarMakesClauseVolatile") {
         bool            nextStep = false;
         Potassco::Lit_t aux      = 0;

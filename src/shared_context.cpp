@@ -1217,7 +1217,7 @@ bool SharedContext::attach(Solver& other) {
             return false;
         }
     }
-    for (Var_t v = satPrepro.get() ? lastVar + 1 : var_max, end = master()->numVars(); v <= end; ++v) {
+    for (Var_t v = satPrepro.get() ? lastVar + 1 : var_max, end = numVars(); v <= end; ++v) {
         if (eliminated(v) && other.value(v) == value_free) {
             other.assign_.eliminate(v);
         }

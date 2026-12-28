@@ -65,7 +65,10 @@ auto ClingoAssignment::trailBegin(uint32_t dl) const -> uint32_t {
 auto ClingoAssignment::size() const -> uint32_t {
     return std::max(solver_->numVars(), solver_->numProblemVars()) + trail_offset;
 }
-auto ClingoAssignment::unassigned() const -> uint32_t { return size() - trailSize(); }
+auto ClingoAssignment::unassigned() const -> uint32_t {
+    // eliminated variables are not part of the problem anymore
+    return size() - (trailSize() + solver_->sharedContext()->numEliminatedVars());
+}
 bool ClingoAssignment::hasConflict() const { return solver_->hasConflict(); }
 auto ClingoAssignment::level() const -> uint32_t { return solver_->decisionLevel(); }
 auto ClingoAssignment::rootLevel() const -> uint32_t { return solver_->rootLevel(); }
