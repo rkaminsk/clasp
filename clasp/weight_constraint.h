@@ -164,7 +164,7 @@ private:
     template <bool Prop>
     auto propagateImpl(Solver& s, Literal p, uint32_t data) -> PropResult;
     struct WL {
-        WL(uint32_t s, bool shared, bool w);
+        WL(uint32_t s, bool shared, bool w, uint32_t act);
         [[nodiscard]] bool shareable() const { return rc != 0; }
         [[nodiscard]] bool unique() const { return rc == 0 || refCount() == 1; }
         [[nodiscard]] bool weights() const { return w != 0; }
@@ -179,9 +179,10 @@ private:
         WL*                clone();
         void               release();
         auto               address() -> uint8_t*;
-        uint32_t           sz : 30; // number of literals
-        uint32_t           rc : 1;  // ref counted?
-        uint32_t           w  : 1;  // has weights?
+        uint32_t           sz   : 28; // number of literals
+        uint32_t           side : 2;  // requested sub-constraint(s) (3 both, ftb_bfb, ffb_btb)
+        uint32_t           rc   : 1;  // ref counted?
+        uint32_t           w    : 1;  // has weights?
         POTASSCO_WARNING_BEGIN_RELAXED
         Literal lits[0]; // Literals of constraint: ~B [Bw], l1 [w1], ..., ln-1 [Wn-1]
         POTASSCO_WARNING_END_RELAXED

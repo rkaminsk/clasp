@@ -129,7 +129,11 @@ auto WeightLitsRep::create(Solver& s, WeightLitVec& lits, Weight_t inBound) -> W
 /////////////////////////////////////////////////////////////////////////////////////////
 // WeightConstraint::WL
 /////////////////////////////////////////////////////////////////////////////////////////
-WeightConstraint::WL::WL(uint32_t s, bool shared, bool hasW) : sz(s), rc(shared), w(hasW) {}
+WeightConstraint::WL::WL(uint32_t s, bool shared, bool hasW, uint32_t act)
+    : sz(s)
+    , side(act)
+    , rc(shared)
+    , w(hasW) {}
 auto WeightConstraint::WL::address() -> uint8_t* {
     return reinterpret_cast<unsigned char*>(this) - (sizeof(uint32_t) * rc);
 }
@@ -139,7 +143,7 @@ auto WeightConstraint::WL::clone() -> WL* {
         return this;
     }
     uint32_t litSize = (size() << static_cast<uint32_t>(weights())) * sizeof(Literal);
-    WL*      x       = new (::operator new(sizeof(WL) + litSize)) WL(size(), false, weights());
+    WL*      x       = new (::operator new(sizeof(WL) + litSize)) WL(size(), false, weights(), side);
     std::memcpy(x->lits, this->lits, litSize);
     return x;
 }
@@ -178,8 +182,11 @@ auto WeightConstraint::propagate(Solver& s, WeightLitsRep& rep, Literal w, uint3
         act == ftb_bfb || s.force(~w);
         return value_false;
     }
-    if (s.topValue(w.var()) == value_free || (act != both_active && s.isTrue(w) != rightImp)) {
+    if (s.topValue(w.var()) == value_free) {
         return value_free;
+    }
+    if (act != both_active && s.isTrue(w) != rightImp) { // requested direction is already satisfied
+        return value_true;
     }
     // backward propagate
     bool     bpTrue = s.isTrue(w);
@@ -275,14 +282,14 @@ auto WeightConstraint::doCreate(Solver& s, Literal w, WeightLitsRep& rep, Create
     if (Potassco::test(flags, create_no_share)) {
         nb = ((nb + 3) / 4) * 4;
         m  = ::operator new(nb + wls);
-        sL = new (static_cast<unsigned char*>(m) + nb) WL(size, false, hasW);
+        sL = new (static_cast<unsigned char*>(m) + nb) WL(size, false, hasW, act);
     }
     else {
         static_assert(sizeof(RefCount) == sizeof(uint32_t), "Invalid size!");
         m       = ::operator new(nb);
         auto* t = static_cast<uint8_t*>(::operator new(wls + sizeof(uint32_t)));
         new (t) RefCount(1);
-        sL = new (t + sizeof(uint32_t)) WL(size, true, hasW);
+        sL = new (t + sizeof(uint32_t)) WL(size, true, hasW, act);
     }
     assert(m && (reinterpret_cast<uintptr_t>(m) & 7u) == 0);
     auto* ctx = not Potassco::test(flags, create_no_freeze) ? const_cast<SharedContext*>(s.sharedContext()) : nullptr;
@@ -609,7 +616,7 @@ void WeightConstraint::undoLevel(Solver& s) {
         --up_;
     }
     if (not litSeen(0)) {
-        active_ = both_active;
+        active_ = lits_->side;
         if (watched_ < 2u) {
             auto other = static_cast<ActiveConstraint>(watched_ ^ 1);
             for (auto i : irange(1u, size())) { addWatch(s, i, other); }

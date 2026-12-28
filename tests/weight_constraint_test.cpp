@@ -471,6 +471,43 @@ TEST_CASE("Weight constraints", "[constraint][pb][asp]") {
     wlits.push_back(WeightLiteral{~b, 2});
     wlits.push_back(WeightLiteral{~c, 1});
     wlits.push_back(WeightLiteral{d, 1});
+    SECTION("testOneSidedSatisfied") {
+        // the requested direction is satisfied by the literal, hence the constraint must not be enforced
+        using WC       = WeightConstraint;
+        auto onlyBtb   = GENERATE(true, false); // body -> sum or ~body -> ~sum
+        auto bodyLit   = onlyBtb ? ~body : body;
+        auto bound     = GENERATE(2, 7);
+        REQUIRE(solver.force(bodyLit));
+        REQUIRE(WC::create(solver, body, wlits, bound, onlyBtb ? WC::create_only_btb : WC::create_only_bfb).ok());
+        REQUIRE(ctx.endInit());
+        REQUIRE(ctx.numConstraints() == 0);
+        for (bool all : {true, false}) {
+            for (auto [lit, _] : WeightLitVec{{a, 4}, {~b, 2}, {~c, 1}, {d, 1}}) {
+                REQUIRE((solver.assume(lit ^ not all) && solver.propagate()));
+            }
+            solver.undoUntil(0);
+        }
+    }
+    SECTION("testCloneOneSided") {
+        // a clone must have the same direction(s) even if the original constraint was already used
+        using WC     = WeightConstraint;
+        auto onlyBtb = GENERATE(true, false);
+        ctx.setConcurrency(2);
+        WeightLitVec lits{{a, 1}, {b, 1}};
+        REQUIRE(WC::create(solver, body, lits, 2,
+                           WC::create_explicit | (onlyBtb ? WC::create_only_btb : WC::create_only_bfb))
+                    .ok());
+        REQUIRE(ctx.endInit());
+        REQUIRE((solver.assume(a ^ onlyBtb) && solver.propagate()));
+        REQUIRE((solver.assume(b ^ onlyBtb) && solver.propagate()));
+        REQUIRE(solver.isFalse(body) == onlyBtb);
+        solver.undoUntil(0);
+        Solver& other = ctx.pushSolver();
+        REQUIRE(ctx.attach(other));
+        REQUIRE((other.assume(a ^ not onlyBtb) && other.propagate()));
+        REQUIRE((other.assume(b ^ not onlyBtb) && other.propagate()));
+        REQUIRE(other.value(body.var()) == value_free);
+    }
     SECTION("testLargeWeights") {
         constexpr auto large = 1073741823;
         SECTION("equal weights") {
