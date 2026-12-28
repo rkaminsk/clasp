@@ -854,12 +854,14 @@ PrgDepGraph::NonHcfComponent::NonHcfComponent(uint32_t id, const PrgDepGraph& de
     comp_->addAtomConstraints(*prg_);
     comp_->addBodyConstraints(generator, dep, scc, *prg_);
     prg_->endInit(true);
+    ok_ = prg_->ok();
 }
 
 PrgDepGraph::NonHcfComponent::~NonHcfComponent() = default;
 
 void PrgDepGraph::NonHcfComponent::setGeneratorConcurrency(uint32_t n) {
     for (auto i = prg_->concurrency(); i < n; ++i) { prg_->attach(prg_->pushSolver()); }
+    ok_ = prg_->ok();
 }
 void PrgDepGraph::NonHcfComponent::resetStats() {
     for (uint32_t i = 0; prg_->hasSolver(i); ++i) { prg_->initStats(*prg_->solver(i)); }
@@ -870,7 +872,9 @@ void PrgDepGraph::NonHcfComponent::assumptionsFromAssignment(const Solver& s, Li
 }
 
 bool PrgDepGraph::NonHcfComponent::test(const Solver& generator, LitView assume, VarVec& unfoundedOut) const {
-    if (not prg_->ok()) {
+    // NOTE: SharedContext::ok() depends on the solver of the first thread, which might be in the middle of a test. A
+    //       conflict found after ok_ was set is (also) found by the solver used below.
+    if (not ok_) {
         return true;
     }
     assert(prg_->hasSolver(generator.id()) && "Invalid id!");
@@ -919,7 +923,7 @@ bool PrgDepGraph::NonHcfComponent::test(const Solver& generator, LitView assume,
     return ev.result() != 0;
 }
 bool PrgDepGraph::NonHcfComponent::simplify(const Solver& s) const {
-    return not prg_->ok() || comp_->simplify(s, *dep_, *prg_->solver(s.id()));
+    return not ok_ || comp_->simplify(s, *dep_, *prg_->solver(s.id()));
 }
 } // namespace Asp
 /////////////////////////////////////////////////////////////////////////////////////////

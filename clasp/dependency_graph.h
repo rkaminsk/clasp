@@ -93,6 +93,7 @@ public:
         std::unique_ptr<ComponentMap>  comp_;
         uint32_t                       id_;
         uint32_t                       scc_;
+        bool               ok_{false}; // false if component has a top-level conflict and hence no unfounded sets
     };
     using ComponentVec = Vector_t<NonHcfComponent*>;
     using NonHcfSpan   = SpanView<NonHcfComponent*>;
