@@ -2908,6 +2908,29 @@ TEST_CASE("Facade mt", "[facade][mt]") {
             REQUIRE(facade.summary().costs().front() == 1);
         }
     }
+    SECTION("testUncoreParallelOptEnumNoDuplicates") {
+        // aux vars of cores must not lead to duplicate models once the optimum was found by another thread
+        config.solve.numModels = 0;
+        config.solve.optMode   = MinimizeMode::enum_opt;
+        config.solve.setSolvers(3);
+        for (auto i : irange(3u)) {
+            config.addSolver(i).opt.type = OptParams::type_usc;
+            config.addSolver(i).opt.algo = OptParams::usc_k;
+        }
+        for ([[maybe_unused]] auto _ : irange(100u)) {
+            ClaspFacade facade;
+            lpAdd(facade.startAsp(config, false), "{x1;x2;x3}.\n"
+                                                  ":- not x2, not x3.\n"
+                                                  ":- not x1, not x3, x2.\n"
+                                                  ":- x2, x3.\n"
+                                                  ":- x3, x1.\n"
+                                                  ":- x3, not x1.\n"
+                                                  "#minimize{not x2=3, x1}.\n");
+            REQUIRE(facade.solve().sat());
+            REQUIRE(facade.summary().optimum());
+            REQUIRE(facade.summary().optimal() == 1);
+        }
+    }
     SECTION("testSyncDoesNotEndSearch") {
         // a thread waiting for work must not end the search if waiting was interrupted by a global restart
         config.solve.numModels = 0;

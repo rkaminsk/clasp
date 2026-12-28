@@ -143,7 +143,12 @@ public:
     void removePost(PostPropagator* p);
 
     //! Adds `path` to the current root-path and adjusts the root-level accordingly.
-    bool pushRoot(LitView path, bool pushStep = false);
+    /*!
+     * \param path     The literals to add.
+     * \param pushStep Add the step literal before `path`.
+     * \param newPath  Count `path` as a new path in the statistics. Should be false if a path is only restored.
+     */
+    bool pushRoot(LitView path, bool pushStep = false, bool newPath = true);
     bool pushRoot(Literal p);
     void setEnumerationConstraint(Constraint* c);
     //! Requests a special aux variable for tagging conditional knowledge.

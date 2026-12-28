@@ -470,7 +470,7 @@ auto Solver::popVars(uint32_t num, bool popLearnt, ConstraintVec* popAux) -> Lit
     return pop;
 }
 
-bool Solver::pushRoot(LitView path, bool pushStep) {
+bool Solver::pushRoot(LitView path, bool pushStep, bool newPath) {
     // make sure we are on the current (fully propagated) root level
     if (not popRootLevel(0) || not simplify() || not propagate()) {
         return false;
@@ -479,7 +479,9 @@ bool Solver::pushRoot(LitView path, bool pushStep) {
     if (pushStep && not pushRoot(shared_->stepLiteral())) {
         return false;
     }
-    stats.addPath(path.size());
+    if (newPath) {
+        stats.addPath(path.size());
+    }
     for (auto lit : path) {
         if (not pushRoot(lit)) {
             return false;

@@ -1177,6 +1177,46 @@ TEST_CASE("Core-guided minimize", "[constraint][asp]") {
         REQUIRE(solver.rootLevel() == r);
         REQUIRE(solver.hasConflict());
     }
+    SECTION("testConflictOnOptToEnumTransition") {
+        // Fails on the given path once the aux vars of cores were removed.
+        struct FailPath : PostPropagator {
+            explicit FailPath(Literal p) : path(p) {}
+            [[nodiscard]] uint32_t priority() const override { return priority_class_simple; }
+            bool propagateFixpoint(Solver& s, PostPropagator*) override {
+                return s.numAuxVars() || not s.isTrue(path) || s.force(~path, Antecedent(path));
+            }
+            Literal path;
+        };
+        lits.push_back(WeightLiteral{posLit(a), 1});
+        lits.push_back(WeightLiteral{posLit(b), 1});
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ctx.addBinary(posLit(a), posLit(b));
+        ctx.setConcurrency(2, SharedContext::resize_reserve);
+        ctx.endInit();
+        data->setMode(MinimizeMode::enum_opt);
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        while (not min->integrate(solver)) { REQUIRE(min->handleUnsat(solver, true, gp)); }
+        // another thread finds the optimum while the assumptions are still on the path
+        REQUIRE(solver.rootLevel() != 0);
+        Wsum_t opt = 1;
+        data->setOptimum(&opt);
+        REQUIRE(data->lower(0) == 1);
+        REQUIRE(solver.numAuxVars() != 0);
+        data->markOptimal();
+        min->relax(solver, false);
+        solver.popRootLevel(solver.rootLevel());
+        solver.addPost(new FailPath(posLit(c)));
+        REQUIRE(solver.pushRoot(posLit(c)));
+        REQUIRE_FALSE(min->integrate(solver));
+        REQUIRE(solver.numAuxVars() == 0);
+        REQUIRE(solver.hasConflict());
+        // the path has no models - the conflict must not be handled like a core
+        REQUIRE_FALSE(min->handleUnsat(solver, true, gp));
+        REQUIRE(solver.hasConflict());
+        REQUIRE(solver.rootLevel() == 1);
+    }
     SECTION("testRootLevelShrinksBetweenPaths") {
         auto x = posLit(ctx.addVar(VarType::atom));
         auto y = posLit(ctx.addVar(VarType::atom));

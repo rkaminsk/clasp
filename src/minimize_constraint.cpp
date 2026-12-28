@@ -982,6 +982,23 @@ bool UncoreMinimize::initLevel(Solver& s) {
     actW_   = 1;
     nextW_  = 0;
     sum_[0] = -1;
+    if (not shared_->optimize() && enum_ && auxAdd_ && s.numAuxVars() == (auxInit_ + auxAdd_)) {
+        // The bound is enforced by enum_. Remove cores because the aux vars of those that were not yet completely handled
+        // by this constraint are not determined by the problem and would lead to duplicate models.
+        // NOTE: Removing aux vars that are assigned on level 0 pops all root levels.
+        LitVec path;
+        s.copyGuidingPath(path); // includes literals that have no root level of their own
+        s.popRootLevel(s.rootLevel());
+        detach(&s, true);
+        // NOTE: The path is only restored - it must not be counted as a new one.
+        if (not s.hasConflict() && not s.pushRoot(path, false, false) && not s.hasConflict()) {
+            s.setStopConflict();
+        }
+        if (s.hasConflict()) {
+            return false;
+        }
+        initRoot(s);
+    }
     if (not fixLevel(s)) {
         return false;
     }
