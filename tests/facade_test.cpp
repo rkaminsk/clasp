@@ -2854,6 +2854,43 @@ TEST_CASE("Facade mt", "[facade][mt]") {
             REQUIRE(facade.summary().model()->numConsequences(facade.ctx).first == (brave ? 4u : 0u));
         }
     }
+    SECTION("testSplitRequestDoesNotEndPath") {
+        config.solve.numModels = 0;
+        config.solve.setSolvers(2);
+        config.solve.algorithm.mode = ParallelSolveOptions::Algorithm::mode_split;
+        config.addSolver(0).opt.algo = OptParams::bb_dec;
+        config.addSolver(1).opt.algo = OptParams::bb_dec;
+        for ([[maybe_unused]] auto _ : irange(50u)) {
+            ClaspFacade facade;
+            lpAdd(facade.startAsp(config, false), "{x1;x2;x3;x4;x5;x6;x7;x8}.\n"
+                                                  ":- not x6, not x8, not x1.\n"
+                                                  ":- not x3, x7, x8.\n"
+                                                  ":- not x4, not x8, not x7.\n"
+                                                  ":- not x1, not x8, x4.\n"
+                                                  ":- x3, x5, x2.\n"
+                                                  "#minimize{x1, x2, x3=4, x4, x5=3, x6=2, x7=3, x8}.\n");
+            REQUIRE(facade.solve().sat());
+            REQUIRE(facade.summary().optimum());
+            REQUIRE(facade.summary().costs().front() == 1);
+        }
+    }
+    SECTION("testSyncDoesNotEndSearch") {
+        // a thread waiting for work must not end the search if waiting was interrupted by a global restart
+        config.solve.numModels = 0;
+        config.solve.setSolvers(4);
+        config.solve.algorithm.mode = ParallelSolveOptions::Algorithm::mode_split;
+        config.solve.restarts.maxR  = 3;
+        config.solve.restarts.sched = ScheduleStrategy::fixed(2);
+        config.solve.project        = 1;
+        for ([[maybe_unused]] auto _ : irange(500u)) {
+            ClaspFacade facade;
+            lpAdd(facade.startAsp(config, false), "{x1;x2;x3;x4;x5;x6}.\n"
+                                                  "#output a : x1.\n#output b : x2.\n#output c : x3.\n"
+                                                  "#output d : x4.\n#output e : x5.\n#output f : x6.\n");
+            REQUIRE(facade.solve().sat());
+            REQUIRE(facade.summary().numEnum == 64);
+        }
+    }
     SECTION("testErrorWhileComputingCore") {
         // the propagator fails before the first model and then again while the core is computed
         config.solve.numModels = 0;

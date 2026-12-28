@@ -105,31 +105,38 @@ struct ParallelSolve::SharedData {
         ctx->report(MessageEvent(s, op, MessageEvent::completed, time));
     }
     void clearQueue() { workQ.clear(); }
-    bool requestWork(const Solver& s, Path& out) {
+    enum class WorkResult {
+        path, //!< Got a path.
+        none, //!< No work left: all other threads are out of work, too.
+        retry //!< Waiting was interrupted by a message.
+    };
+    auto requestWork(const Solver& s, Path& out) -> WorkResult {
         if (const auto m = Potassco::nth_bit<uint64_t>(s.id()); Potassco::test_mask(initVec.load(), m)) {
             // do not take over ownership of initial gp!
             if (not allowSplit()) {
                 // portfolio mode - all solvers can start with initial path
                 initVec -= m;
                 out      = Path::borrow(path);
-                return true;
+                return WorkResult::path;
             }
             if (initVec.exchange(0) != 0) {
                 // splitting mode - only one solver must start with initial path
                 out = Path::borrow(path);
-                return true;
+                return WorkResult::path;
             }
         }
         if (not allowSplit()) {
-            return false;
+            return WorkResult::none;
         }
         reportSent(s, MessageEvent::split);
         // try to get work from split
-        bool ok = false;
+        // NOTE: Once interrupted, we must not rely on the active flags to find out why, because e.g. a synchronization
+        //       might be already over (and provided new work) when we get to check them.
+        auto res = WorkResult::retry;
         for (unique_lock lock(workM); not hasControl(terminate_flag | sync_flag);) {
             if (not workQ.empty()) {
                 out = workQ.pop_ret();
-                ok  = true;
+                res = WorkResult::path;
                 if (workQ.empty()) {
                     clearQueue();
                 }
@@ -137,11 +144,12 @@ struct ParallelSolve::SharedData {
             }
             postMessage(msg_split, false);
             if (not enterWait(lock)) {
+                res = WorkResult::none;
                 break;
             }
         }
         ctx->report("resume after wait", &s);
-        return ok;
+        return res;
     }
     void pushWork(Path gp) {
         POTASSCO_ASSERT(gp.owner());
@@ -191,7 +199,7 @@ struct ParallelSolve::SharedData {
     [[nodiscard]] bool synchronize() const { return hasControl(sync_flag); }
     [[nodiscard]] bool terminate() const { return hasControl(terminate_flag); }
     [[nodiscard]] bool split() const { return hasControl(split_flag); }
-    [[nodiscard]] bool terminateOrSync() const { return hasControl(split_flag | terminate_flag); }
+    [[nodiscard]] bool terminateOrSync() const { return hasControl(sync_flag | terminate_flag); }
     void               aboutToSplit(const Solver& s) {
         if (--workReq == 0) {
             updateSplitFlag();
@@ -589,7 +597,8 @@ bool ParallelSolve::doInterrupt() noexcept {
 
 // tries to get new work for the given solver
 bool ParallelSolve::requestWork(Solver& s, Path& out) {
-    bool gotWork = false;
+    using enum SharedData::WorkResult;
+    auto work = retry;
     for (int popped = 0; not shared_->terminate();) {
         // only clear path and stop conflict - we don't propagate() here
         // because we would then have to handle any eventual conflicts
@@ -602,7 +611,7 @@ bool ParallelSolve::requestWork(Solver& s, Path& out) {
             // this but did not yet have a chance to react on it
             waitOnSync(s);
         }
-        else if (gotWork = gotWork || shared_->requestWork(s, out); gotWork) {
+        else if (work = work != path ? shared_->requestWork(s, out) : work; work == path) {
             assert(s.decisionLevel() == 0);
             // got new work from work-queue
             // propagate any new facts before starting new work
@@ -614,7 +623,7 @@ bool ParallelSolve::requestWork(Solver& s, Path& out) {
             // via the call to popRootLevel()
             popped = 0;
         }
-        else if (not shared_->synchronize()) {
+        else if (work == none && not shared_->synchronize()) {
             // no work left - quitting time?
             terminate(s, true);
         }

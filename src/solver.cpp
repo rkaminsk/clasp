@@ -574,8 +574,10 @@ void Solver::copyGuidingPath(LitVec& gpOut) {
             aux = i;
         }
     }
+    // NOTE: Literals implied on or above the level of an aux var, e.g. the tag literal of a tentative bound, might depend
+    //       on it. This includes flipped decisions, whose subtree must then be searched again without the aux var.
     for (const auto& lit : impliedLits_) {
-        if (lit.level <= rootLevel() && (lit.ante.ante().isNull() || lit.level < aux) && not auxVar(lit.lit.var())) {
+        if (lit.level < aux && not auxVar(lit.lit.var())) {
             gpOut.push_back(lit.lit);
         }
     }
