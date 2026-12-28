@@ -1096,6 +1096,7 @@ auto LogicProgram::addDomHeuristic(Atom_t atom, DomModType t, int bias, unsigned
 auto LogicProgram::addDomHeuristic(Atom_t atom, DomModType type, int bias, unsigned prio, Id_t cond) -> LogicProgram& {
     static_assert(sizeof(DomRule) == sizeof(uint32_t[3]), "Invalid DomRule size");
     CHECK_NOT_FROZEN();
+    POTASSCO_CHECK(atom < false_id, EOVERFLOW, "Atom out of bounds");
     if (cond != false_id) {
         auxData_->dom.push_back(DomRule());
         DomRule& x = auxData_->dom.back();

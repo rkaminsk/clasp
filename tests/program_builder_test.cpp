@@ -3421,6 +3421,10 @@ TEST_CASE("Incremental logic program", "[asp]") {
         CHECK(lp.getLiteral(f) == lit_true);
     }
 
+    SECTION("testHeuristicAtomOutOfBounds") {
+        lp.start(ctx);
+        CHECK_THROWS_AS(lp.addDomHeuristic(LogicProgram::atom_max + 1, DomModType::level, 1, 0), std::overflow_error);
+    }
     SECTION("testTermOutput") {
         lp.start(ctx);
         lpAdd(lp, "{a,b,c}. d.");
