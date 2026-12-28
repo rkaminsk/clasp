@@ -48,6 +48,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <limits>
 
 POTASSCO_WARNING_PUSH()
 POTASSCO_WARNING_IGNORE_MSVC(4996)
@@ -2339,6 +2340,44 @@ TEST_CASE_METHOD(TestSink, "Output", "[cli]") {
             out->event(ClaspFacade::StepReady{libclasp.summary()});
             REQUIRE_FALSE(matchOutput(expect));
         }
+    }
+    SECTION("JsonUserStatsValues") {
+        using StatsType = Potassco::StatisticsType;
+        JsonOutput out(toSink(), 1);
+        out.start("test_solver", "1.0", Potassco::toSpan(input));
+        static_cast<void>(libclasp.startAsp(config, true));
+        libclasp.prepare();
+        libclasp.solve();
+        auto* stats = libclasp.getStats();
+        auto  root  = stats->add(stats->root(), ClaspFacade::user_step_stats, StatsType::map);
+        auto  array = stats->add(root, "array", StatsType::array);
+        stats->set(stats->push(array, StatsType::value), 1.0);
+        stats->set(stats->push(array, StatsType::value), 2.5);
+        auto nested = stats->push(array, StatsType::array);
+        stats->set(stats->push(nested, StatsType::value), 3.0);
+        stats->set(stats->add(stats->push(nested, StatsType::map), "x", StatsType::value), 4.0);
+        stats->set(stats->add(root, "", StatsType::value), 5.0);
+        stats->set(stats->add(root, "a\"b\\c", StatsType::value), 6.0);
+        stats->set(stats->add(root, "\x01\x1f\n", StatsType::value), 7.0);
+        stats->set(stats->add(root, "inf", StatsType::value), std::numeric_limits<double>::infinity());
+        stats->set(stats->add(root, "large", StatsType::value), 1e300);
+        out.setCallQuiet(Output::print_all);
+        out.event(ClaspFacade::StepReady{libclasp.summary()});
+        REQUIRE(matchOutput(R"(      "array": [
+        1,
+        2.500,
+        [
+          3,
+          {
+            "x": 4
+          }
+        ]
+      ],
+      "": 5,
+      "a\"b\\c": 6,
+      "\u0001\u001f\n": 7,
+      "inf": null,
+      "large": 1e+300)"));
     }
 }
 

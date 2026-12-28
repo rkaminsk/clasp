@@ -424,15 +424,20 @@ struct JsonOutput::JString {
     //
     friend auto toChars(Potassco::BasicCharBuffer& buffer, const JString& js) -> Potassco::BasicCharBuffer& {
         buffer.open(js.style);
-        auto s = js.str;
-        auto p = s.find_first_of(json_special);
-        buffer.append('"').append(s.substr(0, p));
-        s.remove_prefix(std::min(p, s.size()));
-        for (auto c : s) {
-            buffer.push_back(c);
-            if (p = json_special.find(c); p != std::string_view::npos) {
-                buffer.back() = '\\';
+        buffer.append('"');
+        for (auto c : js.str) {
+            if (auto p = json_special.find(c); p != std::string_view::npos) {
+                buffer.push_back('\\');
                 buffer.push_back(json_replace[p]);
+            }
+            else if (static_cast<unsigned char>(c) < 0x20) { // other control characters must be escaped, too
+                constexpr auto hex = "0123456789abcdef"sv;
+                buffer.append("\\u00"sv);
+                buffer.push_back(hex[static_cast<unsigned char>(c) >> 4]);
+                buffer.push_back(hex[static_cast<unsigned char>(c) & 15]);
+            }
+            else {
+                buffer.push_back(c);
             }
         }
         buffer.append('"').close();
@@ -450,10 +455,11 @@ JsonOutput::JsonOutput(OutputSink sink, uint32_t v, Mode mode, bool prios)
 JsonOutput::~JsonOutput() { JsonOutput::doShutdown(); }
 auto JsonOutput::jString(std::string_view s) const -> JString { return JString{s, style().trace}; }
 auto JsonOutput::appendKey(Buffer& buffer, std::string_view key) -> Buffer& {
-    return buffer.append(std::exchange(open_, ",\n"))
-        .append(indent(), ' ')
-        .append(Potassco::styled(Potassco::quoted(key), style().info))
-        .append(": "sv);
+    buffer.append(std::exchange(open_, ",\n")).append(indent(), ' ');
+    if (not objStack_.empty() && objStack_.back() == '{') { // neither the root object nor elements of arrays have a key
+        buffer.append(JString{key, style().info}).append(": "sv);
+    }
+    return buffer;
 }
 
 template <typename V>
@@ -465,8 +471,11 @@ void JsonOutput::printKeyValue(std::string_view k, const V& v, const TextStyle* 
         buffer.append(Potassco::quoted(v));
     }
     else if constexpr (std::is_floating_point_v<V>) {
-        if (std::isnan(v)) {
+        if (not std::isfinite(v)) {
             buffer.append("null"sv);
+        }
+        else if (std::abs(v) >= 0x1p63) { // not representable as int64_t
+            buffer.append(v);
         }
         else if (std::round(v) == v) {
             buffer.append(static_cast<int64_t>(v));
@@ -487,8 +496,8 @@ void JsonOutput::printKeyValue(std::string_view k, ElapsedTime v) {
     }
 }
 void JsonOutput::pushObject(Buffer& b, std::string_view k, ObjType t, bool startIndent) {
-    k.empty() ? b.append(open_).append(indent(), ' ') : appendKey(b, k);
-    char o         = t == type_object ? '{' : '[';
+    appendKey(b, k);
+    char o     = t == type_object ? '{' : '[';
     objStack_ += o;
     open_      = "";
     b.append(o).append('\n').append(startIndent ? indent() : 0, ' ');
@@ -780,7 +789,7 @@ void JsonOutput::printSolverStats(const SolverStats& stats) {
 void JsonOutput::printUserStats(const StatisticObject& s) { // NOLINT(misc-no-recursion)
     for (auto map = s.type() == StatsType::map; auto i : irange(s)) {
         auto key = map ? s.key(i) : std::string_view{};
-        if (auto child = not key.empty() ? s.at(key) : s[i]; child.type() == StatsType::value) {
+        if (auto child = map ? s.at(key) : s[i]; child.type() == StatsType::value) {
             printKeyValue(key, child.value());
         }
         else {
