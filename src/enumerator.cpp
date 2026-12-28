@@ -316,7 +316,9 @@ auto Enumerator::commit(Solver& s) -> Val_t {
 }
 bool Enumerator::commitModel(Solver& s) {
     assert(s.numFreeVars() == 0 && not s.hasConflict() && s.queueSize() == 0);
-    return enumCon(s).commitModel(*this, s);
+    auto res      = enumCon(s).commitModel(*this, s);
+    model_.values = values_; // set last because committing might resize values
+    return res;
 }
 bool Enumerator::hasSymmetric(const Solver& s) const { return not sym_.empty() && s.satPrepro(); }
 bool Enumerator::commitSymmetric(Solver& s) {
@@ -346,10 +348,9 @@ bool Enumerator::addModel(Solver& s) {
         values_.assign(s.numVars() + 1, 0u);
     }
     ++model_.num;
-    model_.sId    = s.id();
-    model_.values = values_;
-    model_.costs  = {};
-    model_.lb     = 0;
+    model_.sId   = s.id();
+    model_.costs = {};
+    model_.lb    = 0;
     if (auto* min = minimizer(); min) {
         costs_.resize(min->numRules());
         std::transform(min->adjust(), min->adjust() + costs_.size(), min->sum(), costs_.begin(), std::plus{});

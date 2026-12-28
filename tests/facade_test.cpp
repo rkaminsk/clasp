@@ -4491,6 +4491,30 @@ TEST_CASE("Clingo propagator with facade", "[facade][propagator]") {
         REQUIRE(libclasp.solve().sat());
         REQUIRE(checks != 0);
     }
+    SECTION("test add variables while computing consequences") {
+        auto checks  = 0;
+        prop.onCheck = [&](const auto&, PropagatorControl& ctl) {
+            if (++checks == 2) { // first check after first model
+                // add enough variables to force a reallocation of the model values
+                for ([[maybe_unused]] auto _ : irange(100u)) { std::ignore = ctl.addVariable(); }
+            }
+        };
+        auto brave             = GENERATE(true, false);
+        config.solve.numModels = 0;
+        config.solve.enumMode  = brave ? EnumOptions::enum_brave : EnumOptions::enum_cautious;
+        auto& asp              = libclasp.startAsp(config, true);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2}.\n"
+                   ":- x1, x2.\n"
+                   ":- not x1, not x2.\n"
+                   "#output a : x1.\n"
+                   "#output b : x2.\n");
+        libclasp.prepare();
+        REQUIRE(libclasp.solve().exhausted());
+        REQUIRE(libclasp.summary().numEnum == 2);
+        REQUIRE(libclasp.summary().model()->values.size() == libclasp.ctx.numVars() + 101);
+        REQUIRE(libclasp.summary().model()->numConsequences(libclasp.ctx).first == (brave ? 2u : 0u));
+    }
     SECTION("testAuxVarMakesClauseVolatile") {
         bool            nextStep = false;
         Potassco::Lit_t aux      = 0;
