@@ -188,6 +188,9 @@ auto WeightConstraint::propagate(Solver& s, WeightLitsRep& rep, Literal w, uint3
     if (act != both_active && s.isTrue(w) != rightImp) { // requested direction is already satisfied
         return value_true;
     }
+    if (s.decisionLevel() > 0) { // consequences could be lost on conflict/backtracking - keep the constraint
+        return value_free;
+    }
     // backward propagate
     bool     bpTrue = s.isTrue(w);
     Weight_t bnd    = bpTrue ? (rep.reach - rep.bound) + 1 : rep.bound;
@@ -295,7 +298,10 @@ auto WeightConstraint::doCreate(Solver& s, Literal w, WeightLitsRep& rep, Create
     auto* ctx = not Potassco::test(flags, create_no_freeze) ? const_cast<SharedContext*>(s.sharedContext()) : nullptr;
     auto* c   = new (m) WeightConstraint(s, ctx, w, rep, sL, act);
     auto  ok  = c->integrateRoot(s);
-    if (not ok && not Potassco::test(flags, create_conflicting)) {
+    // NOTE: Above level 0, the constraint might already be the reason for literals that stay assigned once the conflict is
+    //       resolved. Hence, it must not be destroyed.
+    auto keep = Potassco::test(flags, create_conflicting) || (s.decisionLevel() > 0 && not Potassco::test(flags, create_no_add));
+    if (not ok && not keep) {
         c->destroy(&s, true);
         return Result{nullptr, false};
     }
@@ -360,7 +366,7 @@ WeightConstraint::WeightConstraint(Solver& s, SharedContext* ctx, Literal con, c
     }
     else {
         uint32_t d = active_; // propagate con
-        WeightConstraint::propagate(s, ~lit(0, static_cast<ActiveConstraint>(active_)), d);
+        propagateImpl<false>(s, ~lit(0, static_cast<ActiveConstraint>(active_)), d);
     }
 }
 
@@ -401,7 +407,7 @@ auto WeightConstraint::cloneAttach(Solver& other) -> Constraint* {
 
 bool WeightConstraint::integrateRoot(Solver& s) {
     POTASSCO_ASSERT(highestUndoLevel(s) == 0);
-    if (not s.decisionLevel() || s.hasConflict()) {
+    if (not s.decisionLevel()) {
         return not s.hasConflict();
     }
     // check if constraint has assigned literals
@@ -415,26 +421,32 @@ bool WeightConstraint::integrateRoot(Solver& s) {
         }
     }
     if (np) { // propagate assigned literals in assignment order
-        LitVec todo;
+        Vector_t<uint32_t> todo; // positions in the trail
         todo.reserve(np);
-        const auto assigned = s.trailView(s.levelStart(low));
-        for (auto idx = 0u, qStart = size32(assigned) - s.queueSize(); auto p : assigned) {
+        for (auto pos = s.levelStart(low), qStart = s.assignment().front; auto p : s.trailView(pos)) {
             if (s.seen(p)) {
                 s.clearSeen(p.var());
-                if (idx < qStart) {
-                    todo.push_back(p);
+                if (pos < qStart) {
+                    todo.push_back(pos);
                 }
                 if (--np == 0) {
                     break;
                 }
             }
-            ++idx;
+            ++pos;
         }
         POTASSCO_ASSERT(np == 0);
-        for (auto p : todo) {
-            POTASSCO_ASSERT(s.value(p.var()) != value_free);
-            if (auto* data = s.getWatchData(p, this); data && not integrate(s, p, *data)) {
+        for (auto pos : todo) {
+            // NOTE: Integrating a previous literal can undo levels. Literals of such levels are either free or were
+            //       assigned again, possibly to the opposite value. They are pending then and must not be handled here.
+            if (pos >= s.assignment().front) {
                 break;
+            }
+            auto p = s.trailView()[pos];
+            // NOTE: Continue on conflict because literals and implications from lower levels are still valid (but no
+            //       longer propagated) once the conflict is resolved via backtracking.
+            if (auto* data = s.getWatchData(p, this); data) {
+                propagateImpl<false>(s, p, *data);
             }
         }
     }
@@ -498,6 +510,9 @@ static constexpr auto force(Solver& s, Literal p, [[maybe_unused]] uint32_t lev,
         POTASSCO_DEBUG_ASSERT(s.decisionLevel() == lev, "assignment not propagated");
         return s.force(p, c, rd);
     }
+    else if (s.hasConflict() && lev == s.decisionLevel()) {
+        return s.isTrue(p);
+    }
     else {
         return s.force(p, lev, c, rd);
     }
@@ -534,6 +549,11 @@ auto WeightConstraint::propagateImpl(Solver& s, Literal p, uint32_t data) -> Pro
         // nothing to do
         return PropResult(true, true);
     }
+    if (not Prop && not isWeight() && bound_[c] <= 0) {
+        // integrating the constraint led to a conflict but everything is already implied;
+        // nothing to do - adding p would also add it to the reasons of the implied literals
+        return PropResult(true, true);
+    }
     if (idx == 0 && level <= s.rootLevel() && watched_ == both_active) {
         watched_ = c;
         for (auto i : irange(1u, size())) {
@@ -557,7 +577,7 @@ auto WeightConstraint::propagateImpl(Solver& s, Literal p, uint32_t data) -> Pro
             if (not litSeen(n)) {
                 active_   = c;
                 Literal x = lit(n, c);
-                if (not force<Prop>(s, x, level, this, reasonData)) {
+                if (not force<Prop>(s, x, level, this, reasonData) && Prop) {
                     return PropResult(false, true);
                 }
             }
@@ -565,14 +585,10 @@ auto WeightConstraint::propagateImpl(Solver& s, Literal p, uint32_t data) -> Pro
         assert(n == 1 || n == size() || isWeight());
         setBpIndex(n);
     }
-    return PropResult(true, true);
+    return PropResult(Prop || not s.hasConflict(), true);
 }
 auto WeightConstraint::propagate(Solver& s, Literal p, uint32_t& d) -> PropResult {
     return propagateImpl<true>(s, p, d);
-}
-bool WeightConstraint::integrate(Solver& s, Literal p, uint32_t d) {
-    auto dl = s.decisionLevel();
-    return propagateImpl<false>(s, p, d).ok && dl == s.decisionLevel();
 }
 // Builds the reason for p from the undo stack of this constraint.
 // The reason will only contain literals processed by the
@@ -616,7 +632,11 @@ void WeightConstraint::undoLevel(Solver& s) {
         --up_;
     }
     if (not litSeen(0)) {
-        active_ = lits_->side;
+        // NOTE: The literal of the constraint can still be implied on a lower level. In that case, it is assigned again (but
+        //       not yet processed) and the active constraint is needed to compute its reason.
+        if (active_ == both_active || bound_[active_] > 0) {
+            active_ = lits_->side;
+        }
         if (watched_ < 2u) {
             auto other = static_cast<ActiveConstraint>(watched_ ^ 1);
             for (auto i : irange(1u, size())) { addWatch(s, i, other); }

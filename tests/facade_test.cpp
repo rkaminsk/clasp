@@ -4604,6 +4604,114 @@ TEST_CASE("Clingo propagator plain", "[facade][propagator]") {
         REQUIRE_NOTHROW(s.undoUntil(0));
     }
 }
+TEST_CASE("Clingo propagator adding constraints during search", "[facade][propagator]") {
+    struct Prop : Potassco::AbstractPropagator {
+        using Assignment = Potassco::AbstractAssignment;
+        std::function<void(Init&)>                       onInit;
+        std::function<void(const Assignment&, Control&)> onCheck;
+        void init(const Assignment&, Init& init) override { onInit(init); }
+        void attach(const Assignment&, Control&) override {}
+        void propagate(const Assignment&, Control&, ChangeList) override {}
+        void undo(const Assignment&, ChangeList) override {}
+        void check(const Assignment& a, Control& ctl) override { onCheck(a, ctl); }
+    } prop;
+    ClaspConfig config;
+    ClaspFacade libclasp;
+    config.solve.numModels = 0;
+    auto count             = [&libclasp](LitView assume = {}) {
+        uint32_t n = 0;
+        for (auto it = libclasp.solve(SolveMode::yield, assume); n != 100 && it.next();) { ++n; }
+        return n;
+    };
+    SECTION("testTopLevelConflictWithAssumption") {
+        auto& asp = libclasp.startAsp(config, true);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2}.");
+        prop.onInit  = [](auto& init) { init.setCheckMode(Potassco::PropagatorCheckMode::fixpoint); };
+        prop.onCheck = [](const auto& a, auto& ctl) {
+            if (a.level() > 0) {
+                ctl.addClause(Potassco::LitSpan{}, Potassco::ClauseType::locked);
+            }
+        };
+        libclasp.prepare();
+        LitVec assume{asp.getLiteral(2)};
+        REQUIRE(count(assume) == 0);
+    }
+    SECTION("testRecordWithEliminatedAndAuxVars") {
+        config.solve.enumMode = EnumOptions::enum_record;
+        config.satPre.type    = SatPreParams::sat_pre_ve;
+        auto& asp             = libclasp.startAsp(config, false);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2;x3}.\nx4 :- x1, x2.\nx4 :- x3.\n");
+        bool added   = false;
+        prop.onInit  = [](auto& init) { init.setCheckMode(Potassco::PropagatorCheckMode::total); };
+        prop.onCheck = [&](const auto&, auto& ctl) {
+            if (not std::exchange(added, true)) {
+                std::ignore = ctl.addVariable();
+            }
+        };
+        libclasp.prepare();
+        REQUIRE(libclasp.ctx.numEliminatedVars() > 0);
+        REQUIRE(count() == 8);
+    }
+    SECTION("testWeightConstraintWithTopLevelImplications") {
+        // The constraint directly implies literals on level 0 but search can't jump back to that level.
+        config.solve.enumMode = EnumOptions::enum_bt;
+        auto  addAt           = GENERATE(1, 2, 3, 4, 5, 6, 7, 8);
+        auto& asp             = libclasp.startAsp(config, true);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2;x3}.");
+        int  checks = 0, violated = 0;
+        auto lit     = [&](Potassco::Atom_t a) { return encodeLit(asp.getLiteral(a)); };
+        prop.onInit  = [&](auto& init) {
+            init.setCheckMode(Potassco::PropagatorCheckMode::total);
+            for (auto a : irange(1u, 4u)) { init.freezeVariable(lit(a)); }
+        };
+        prop.onCheck = [&](const auto& a, auto& ctl) {
+            if (++checks == addAt) {
+                Potassco::WeightLit wl[] = {{-lit(1), 1}, {lit(2), 1}, {lit(3), 1}};
+                ctl.addWeightConstraint(1, wl, 3, 1);
+            }
+            else if (checks > addAt) {
+                violated += a.isTrue(lit(1)) || a.isFalse(lit(2)) || a.isFalse(lit(3));
+            }
+        };
+        libclasp.prepare();
+        CAPTURE(addAt);
+        auto models = count();
+        CHECK(violated == 0);
+        CHECK(models >= static_cast<uint32_t>(addAt - 1));
+        libclasp.update();
+        libclasp.prepare();
+        CHECK(count() == 1);
+        CHECK(violated == 0);
+    }
+    SECTION("testStepLiteralAssignedInInit") {
+        config.satPre.type = SatPreParams::sat_pre_ve_bce;
+        auto& asp          = libclasp.startAsp(config, true);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2}.");
+        bool add     = true;
+        prop.onInit  = [&](auto& init) {
+            if (add) {
+                init.addClause(Potassco::LitSpan{}, Potassco::ClauseType::transient);
+            }
+        };
+        prop.onCheck = [&](const auto&, auto&) {};
+        libclasp.prepare();
+        REQUIRE(count() == 0);
+        add = false;
+        for (auto x : irange(3u, 6u)) {
+            libclasp.update();
+            lpAdd(asp, ("{x" + std::to_string(x) + "}.").c_str());
+            libclasp.prepare();
+            auto trail = libclasp.ctx.master()->trailView();
+            REQUIRE(std::ranges::all_of(trail, [&](Literal p) { return libclasp.ctx.validVar(p.var()); }));
+            REQUIRE(std::ranges::none_of(trail, [&](Literal p) { return p.var() == libclasp.ctx.stepLiteral().var(); }));
+            REQUIRE(count() == (1u << x));
+        }
+    }
+}
 TEST_CASE("Clingo propagator with facade", "[facade][propagator]") {
     ClaspConfig    config;
     ClaspFacade    libclasp;

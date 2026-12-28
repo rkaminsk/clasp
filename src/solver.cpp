@@ -980,6 +980,10 @@ bool Solver::force(const ImpliedLiteral& p) {
             return true;
         }
     }
+    if (hasConflict()) { // Only store implication so that p can be assigned once the conflict is resolved.
+        impliedLits_.add(decisionLevel(), p);
+        return false;
+    }
     if (undoUntil(p.level) != p.level) {
         // Logically, the implication is on level p.level.
         // Store enough information so that p can be re-assigned once we backtrack.

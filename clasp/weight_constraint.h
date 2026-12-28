@@ -80,6 +80,8 @@ public:
         create_no_freeze   = 8u,   //!< Do not freeze variables in constraint.
         create_no_share    = 16u,  //!< Do not allow sharing of literals between threads.
         create_conflicting = 32u,  //!< Create constraint even if it is initially conflicting.
+        // NOTE: Above level 0, a conflicting constraint can be the reason for literals on lower levels. Hence, callers using
+        //       create_no_add on such levels should add create_conflicting and keep the constraint.
         create_only_btb    = 64u,  //!< Only create ffb_btb constraint.
         create_only_bfb    = 128u, //!< Only create ftb_bfb constraint.
     };
@@ -160,7 +162,6 @@ private:
     static auto doCreate(Solver& s, Literal con, WeightLitsRep& rep, CreateFlag flags) -> Result;
     static auto propagate(Solver& s, WeightLitsRep& rep, Literal w, uint32_t act) -> Val_t;
     bool        integrateRoot(Solver& s);
-    bool        integrate(Solver& s, Literal p, uint32_t data);
     template <bool Prop>
     auto propagateImpl(Solver& s, Literal p, uint32_t data) -> PropResult;
     struct WL {

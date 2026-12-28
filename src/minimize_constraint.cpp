@@ -1468,7 +1468,8 @@ bool UncoreMinimize::addOll(Solver& s, LitView lits, Weight_t w) {
 static constexpr auto clause_flags =
     ClauseCreator::clause_explicit | ClauseCreator::clause_not_root_sat | ClauseCreator::clause_no_add;
 static constexpr auto weight_flags = WeightConstraint::create_explicit | WeightConstraint::create_no_add |
-                                     WeightConstraint::create_no_freeze | WeightConstraint::create_no_share;
+                                     WeightConstraint::create_no_freeze | WeightConstraint::create_no_share |
+                                     WeightConstraint::create_conflicting;
 
 bool UncoreMinimize::addK(Solver& s, uint32_t k, LitView lits, Weight_t w) {
     const bool concise = options_.hasOption(OptParams::usc_succinct);
@@ -1580,7 +1581,7 @@ bool UncoreMinimize::addOllCon(Solver& s, WCTemp& wc, Weight_t weight) {
         fset |= WeightConstraint::create_only_bfb;
     }
     auto res = WeightConstraint::create(s, ~aux.lit, rep, fset);
-    if (res.ok() && res.local) {
+    if (res.local) {
         getData(aux.id).coreId = allocCore(res.local, b, weight, rep.bound != rep.reach);
     }
     return not s.hasConflict();

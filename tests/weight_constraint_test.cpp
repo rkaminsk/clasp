@@ -23,6 +23,7 @@
 //
 #include <clasp/weight_constraint.h>
 
+#include <clasp/clause.h>
 #include <clasp/solver.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -507,6 +508,82 @@ TEST_CASE("Weight constraints", "[constraint][pb][asp]") {
         REQUIRE((other.assume(a ^ not onlyBtb) && other.propagate()));
         REQUIRE((other.assume(b ^ not onlyBtb) && other.propagate()));
         REQUIRE(other.value(body.var()) == value_free);
+    }
+    SECTION("testIntegrateSkipsLiteralsAssignedAgain") {
+        // integrating ~body undoes the levels of ~a and c and assigns ~c - c must not be handled as true afterwards
+        using WC = WeightConstraint;
+        REQUIRE(ctx.endInit());
+        for (auto x : {~body, ~a, c}) { REQUIRE((solver.assume(x) && solver.propagate())); }
+        wlits.assign({{a, 4}, {c, 3}, {~b, 1}});
+        auto rep = WeightLitsRep::create(solver, wlits, 3);
+        auto res = WC::create(solver, body, rep,
+                              WC::create_no_add | WC::create_no_freeze | WC::create_no_share | WC::create_no_imp |
+                                  WC::create_conflicting | WC::create_only_bfb);
+        REQUIRE((res.ok() && res.local));
+        REQUIRE(solver.decisionLevel() == 1);
+        REQUIRE((solver.isFalse(a) && solver.isFalse(c)));
+        REQUIRE(solver.propagate());
+        REQUIRE(solver.value(b.var()) == value_free);
+        REQUIRE(res.local->bound() == 2);
+        solver.undoUntil(0);
+        res.local->destroy(&solver, true);
+    }
+    SECTION("testConflictingLiteralIsNotPartOfReason") {
+        // a and b are implied on level 0 but b is false because of the root assumption a
+        ctx.addBinary(~a, ~b);
+        REQUIRE(ctx.endInit());
+        REQUIRE((solver.pushRoot(a) && solver.isFalse(b)));
+        wlits.assign({{a, 1}, {b, 1}});
+        auto rep = WeightLitsRep::create(solver, wlits, 2);
+        auto res = WeightConstraint::create(solver, lit_true, rep, WeightConstraint::create_explicit);
+        REQUIRE_FALSE(res.ok());
+        REQUIRE(solver.reason(a).constraint() == res.local);
+        LitVec reason;
+        solver.reason(a, reason);
+        REQUIRE_FALSE(contains(reason, ~b));
+        LitVec core;
+        solver.resolveToCore(core);
+        REQUIRE(core.empty());
+    }
+    SECTION("testConflictingConstraintAboveLevelZeroIsKept") {
+        // e is implied on level 2, hence the constraint is still needed once the conflict is resolved
+        REQUIRE(ctx.endInit());
+        for (auto x : {a, b, ~c, ~d}) { REQUIRE((solver.assume(x) && solver.propagate())); }
+        solver.setBacktrackLevel(solver.decisionLevel());
+        wlits.assign({{~a, 1}, {~b, 1}, {~e, 1}, {c, 1}, {d, 1}});
+        auto rep = WeightLitsRep::create(solver, wlits, 3);
+        auto res = WeightConstraint::create(solver, lit_true, rep, WeightConstraint::create_explicit);
+        REQUIRE_FALSE(res.ok());
+        REQUIRE(res.local);
+        REQUIRE((solver.resolveConflict() && solver.propagate()));
+        REQUIRE(solver.isFalse(e));
+        REQUIRE(solver.reason(~e).constraint() == res.local);
+    }
+    SECTION("testReasonOfLiteralImpliedOnLowerLevel") {
+        // body is implied on level 1 but assigned again on each level the solver backtracks to
+        ClauseCreator cc(&solver);
+        REQUIRE(cc.start().add(body).add(~d).add(b).end());
+        REQUIRE(cc.start().add(body).add(~d).add(~b).end());
+        REQUIRE(ctx.endInit());
+        for (auto x : {~a, e, c, f, ~d}) { REQUIRE((solver.assume(x) && solver.propagate())); }
+        REQUIRE((solver.backtrack() && solver.propagate()));
+        REQUIRE(solver.value(body.var()) == value_free);
+        using WC = WeightConstraint;
+        wlits.assign({{b, 3}, {a, 1}, {~c, 1}});
+        auto rep = WeightLitsRep::create(solver, wlits, 5);
+        auto res = WC::create(solver, body, rep,
+                              WC::create_no_add | WC::create_no_freeze | WC::create_no_share | WC::create_no_imp |
+                                  WC::create_conflicting);
+        REQUIRE((res.ok() && solver.isFalse(body)));
+        REQUIRE_FALSE(solver.propagate());
+        REQUIRE((solver.resolveConflict() && solver.propagate()));
+        REQUIRE((solver.backtrack() && solver.propagate()));
+        REQUIRE((solver.decisionLevel() == 2 && solver.isFalse(body)));
+        REQUIRE((solver.assume(d) && not solver.propagate()));
+        REQUIRE((solver.resolveConflict() && solver.isFalse(d)));
+        REQUIRE(solver.level(d.var()) == 2);
+        solver.undoUntil(0);
+        res.local->destroy(&solver, true);
     }
     SECTION("testLargeWeights") {
         constexpr auto large = 1073741823;
