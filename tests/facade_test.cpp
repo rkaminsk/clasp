@@ -860,6 +860,29 @@ TEST_CASE("Facade", "[facade]") {
         REQUIRE(libclasp.summary().model()->isTrue(asp.getLiteral(1)));
         REQUIRE(libclasp.summary().model()->isTrue(asp.getLiteral(2)));
     }
+    SECTION("testUnsatWithTentativeBounds") {
+        // Without learning, the solver can't detect that a conflict is independent of the (not yet existing) bound.
+        auto algo = GENERATE(OptParams::bb_lin, OptParams::bb_hier, OptParams::bb_inc, OptParams::bb_dec);
+        CAPTURE(algo);
+        config.solve.numModels     = 0;
+        config.solve.optMode       = GENERATE(MinimizeMode::optimize, MinimizeMode::enum_opt);
+        config.addSolver(0).search = SolverStrategies::no_learning;
+        config.addSolver(0).opt.type = OptParams::type_bb;
+        config.addSolver(0).opt.algo = algo;
+        lpAdd(libclasp.startAsp(config), "{x1;x2;x3}.\n"
+                                         ":- x1, x2, x3.\n:- not x1, x2, x3.\n:- x1, not x2, x3.\n:- not x1, not x2, x3.\n"
+                                         ":- x1, x2, not x3.\n:- not x1, x2, not x3.\n:- x1, not x2, not x3.\n:- not x1, not x2, not x3.\n"
+                                         "#minimize{x1}@2.\n#minimize{x2}@1.\n");
+        libclasp.prepare();
+#if CLASP_HAS_THREADS
+        auto res = libclasp.solve(SolveMode::async);
+        CHECK(res.waitFor(10.0));
+        res.cancel();
+        REQUIRE(res.get().unsat());
+#else
+        REQUIRE(libclasp.solve().unsat());
+#endif
+    }
     SECTION("testUncoreUndoesAssumptions") {
         config.solve.numModels       = 0;
         config.solve.optMode         = MinimizeMode::enum_opt;

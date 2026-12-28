@@ -443,7 +443,9 @@ void DefaultMinimize::commitUpperBound(const Solver&) {
 }
 bool DefaultMinimize::commitLowerBound(Solver&, bool upShared) {
     bool act  = active() && shared_->checkNext();
-    bool more = step_.lev < size_ && (step_.size > 1 || step_.lev != size_ - 1);
+    // NOTE: If no solution was found so far, the conflict can't depend on a tentative bound and there is nothing left to
+    //       check. This does not hold for inactive bounds: they might have been overtaken by another solver.
+    bool more = shared_->checkNext() && step_.lev < size_ && (step_.size > 1 || step_.lev != size_ - 1);
     if (act && step_.type && step_.lev < size_) {
         uint32_t x = step_.lev;
         Wsum_t   l = opt()[x] + 1;
