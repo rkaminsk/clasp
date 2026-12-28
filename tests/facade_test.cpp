@@ -2003,6 +2003,20 @@ TEST_CASE("Facade", "[facade]") {
                    "{x_1} :- not x_1.\n");
         CHECK(libclasp.solve().unsat());
     }
+    SECTION("testIncDisjunctionEqToExternal") {
+        config.solve.numModels = 0;
+        auto iters             = GENERATE(0u, 1u, 5u);
+        CAPTURE(iters);
+        config.asp.iterations(iters);
+        auto& asp = libclasp.startAsp(config, true);
+        lpAdd(asp, "x_1 :- x_2.\n"
+                   "x_1 :- x_3.\n"
+                   "x_1 | x_2 :- not x_4, x_3.\n"
+                   "x_2 :- x_1.\n"
+                   "#external x_3. [free]\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 2);
+    }
 }
 
 TEST_CASE("Regressions", "[facade][regression]") {

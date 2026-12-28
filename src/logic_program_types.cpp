@@ -598,8 +598,11 @@ void PrgHead::assignVar(LogicProgram& prg, PrgEdge support, bool allowEq) {
         assert(support);
         PrgNode* sup    = prg.getSupp(support);
         bool     newVar = numS > 1 || (not allowEq && prg.ctx()->varInfo(sup->var()).atom());
+        // NOTE: Only atoms can be redefined in a later step. A disjunction may always share the literal of its only
+        // body. Those created in LogicProgram::finalizeDisjunctions() even have to because no constraints are added
+        // that would define a separate variable.
         if (support.isNormal() && sup->hasVar() && (not newVar || sup->value() == value_true) &&
-            prg.allowLitEq(sup->literal())) {
+            (not isAtom() || prg.allowLitEq(sup->literal()))) {
             // head is equivalent to sup
             setLiteral(sup->literal());
             prg.ctx()->setVarEq(var(), true);
