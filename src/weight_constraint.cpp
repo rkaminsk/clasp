@@ -41,22 +41,27 @@ namespace Clasp {
 // Removes assigned and merges duplicate/complementary literals.
 // return: achievable weight
 // post  : lits is sorted by decreasing weights
-auto WeightLitsRep::create(Solver& s, WeightLitVec& lits, Weight_t bound) -> WeightLitsRep {
+static constexpr auto divCeil(Weight_t x, Weight_t y) -> Weight_t { return (x / y) + (x % y > 0); }
+auto WeightLitsRep::create(Solver& s, WeightLitVec& lits, Weight_t inBound) -> WeightLitsRep {
     // Step 0: Ensure s has all relevant problem variables
     if (s.numProblemVars() > s.numVars() && not lits.empty()) {
         s.acquireProblemVar(std::ranges::max_element(lits)->lit.var());
     }
     // Step 1: remove assigned/superfluous literals and merge duplicate/complementary ones
-    auto oEnd = lits.begin(); // [lits.begin(), oEnd) is the output range
+    auto    oEnd     = lits.begin(); // [lits.begin(), oEnd) is the output range
+    int64_t bound64  = inBound;
+    bool    overflow = false;
     for (auto& [x, weight] : lits) {
+        if (overflow = weight < -weight_max; overflow) {
+            break;
+        }
         if (weight < 0) {
             weight = -weight;
             x      = ~x;
-            POTASSCO_CHECK_PRE(bound < 0 || (weight_max - bound) >= weight, "bound out of range");
-            bound += weight;
+            bound64 += weight;
         }
         if (weight == 0 || s.topValue(x.var()) != value_free) {
-            bound -= weight * s.isTrue(x);
+            bound64 -= s.isTrue(x) ? weight : 0;
         }
         else if (not s.seen(x.var())) { // first time we see x, keep and mark x
             *oEnd++ = {x.unflag(), weight};
@@ -65,19 +70,22 @@ auto WeightLitsRep::create(Solver& s, WeightLitVec& lits, Weight_t bound) -> Wei
         else if (not s.seen(~x)) { // multi-occurrences of x, merge
             auto oIt = std::find_if(lits.begin(), oEnd, [c = x](const auto& o) { return o.lit == c; });
             POTASSCO_ASSERT(oIt != oEnd);
+            if (overflow = (weight_max - oIt->weight) < weight; overflow) {
+                break;
+            }
             oIt->weight += weight;
         }
         else { // complementary literals ~x x
             auto oIt = std::find_if(lits.begin(), oEnd, [c = ~x](const auto& o) { return o.lit == c; });
             POTASSCO_ASSERT(oIt != oEnd);
-            bound       -= weight;        // decrease by min(w(~x), w(x)) ; assume w(~x) > w(x)
+            bound64     -= weight;        // decrease by min(w(~x), w(x)) ; assume w(~x) > w(x)
             oIt->weight -= weight;        // keep ~x,
             if (oIt->weight < 0) {        // actually, w(x) > w(~x),
                 oIt->lit    = x.unflag(); // replace ~x with x
                 oIt->weight = -oIt->weight;
                 s.clearSeen(x.var());
                 s.markSeen(x);
-                bound += oIt->weight; // and correct the bound
+                bound64 += oIt->weight; // and correct the bound
             }
             else if (oIt->weight == 0) { // w(~x) == w(x) - drop both lits
                 s.clearSeen(x.var());
@@ -86,13 +94,16 @@ auto WeightLitsRep::create(Solver& s, WeightLitVec& lits, Weight_t bound) -> Wei
         }
     }
     truncateVec(lits, oEnd);
-    // Step 2: compute min,max, achievable weight and clear flags set in step 1
+    // Step 2: clear flags set in step 1 and then compute min,max, and achievable weight
+    for (const auto& [lit, _] : lits) { s.clearSeen(lit.var()); }
+    POTASSCO_CHECK(not overflow, EOVERFLOW, "Sum of weights out of range");
+    POTASSCO_CHECK_PRE(bound64 <= weight_max, "bound out of range");
+    auto     bound = static_cast<Weight_t>(std::max<int64_t>(bound64, -weight_max));
     Weight_t sumW = 0;
     Weight_t minW = weight_max, maxW = 1;
     Weight_t bnd = std::max(bound, 1);
-    for (auto& [lit, weight] : lits) {
+    for (auto& [_, weight] : lits) {
         assert(weight > 0);
-        s.clearSeen(lit.var());
         if (weight > maxW) {
             maxW = weight = std::min(weight, bnd);
         }
@@ -109,8 +120,8 @@ auto WeightLitsRep::create(Solver& s, WeightLitVec& lits, Weight_t bound) -> Wei
     }
     else if (minW != 1) {
         // disguised cardinality constraint
-        bound = (bound + (minW - 1)) / minW;
-        sumW  = (sumW + (minW - 1)) / minW;
+        bound = divCeil(bound, minW);
+        sumW  = divCeil(sumW, minW);
         for (auto& [_, weight] : lits) { weight = 1; }
     }
     return {.lits = lits.data(), .size = size32(lits), .bound = bound, .reach = sumW};
@@ -186,8 +197,8 @@ auto WeightConstraint::propagate(Solver& s, WeightLitsRep& rep, Literal w, uint3
     }
     if (rep.lits->weight > 1 && rep.lits->weight == rep.lits[rep.size - 1].weight) {
         bnd       = rep.lits->weight;
-        rep.bound = (rep.bound + (bnd - 1)) / bnd;
-        rep.reach = (rep.reach + (bnd - 1)) / bnd;
+        rep.bound = divCeil(rep.bound, bnd);
+        rep.reach = divCeil(rep.reach, bnd);
         for (uint32_t i = 0; i != rep.size && rep.lits[i].weight != 1; ++i) { rep.lits[i].weight = 1; }
     }
     if (rep.open()) {

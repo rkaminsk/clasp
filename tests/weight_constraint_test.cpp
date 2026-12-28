@@ -26,6 +26,7 @@
 #include <clasp/solver.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 
@@ -470,6 +471,40 @@ TEST_CASE("Weight constraints", "[constraint][pb][asp]") {
     wlits.push_back(WeightLiteral{~b, 2});
     wlits.push_back(WeightLiteral{~c, 1});
     wlits.push_back(WeightLiteral{d, 1});
+    SECTION("testLargeWeights") {
+        constexpr auto large = 1073741823;
+        SECTION("equal weights") {
+            WeightLitVec lits{{a, large}, {b, large}};
+            auto         rep = WeightLitsRep::create(solver, lits, large);
+            REQUIRE(rep.bound == 1);
+            REQUIRE(rep.reach == 2);
+            REQUIRE(rep.open());
+        }
+        SECTION("large bound") {
+            WeightLitVec lits{{a, 3}, {b, 3}};
+            auto         rep = WeightLitsRep::create(solver, lits, 2147483646);
+            REQUIRE(rep.unsat());
+        }
+        SECTION("merge") {
+            WeightLitVec lits{{b, large}, {b, large}, {b, 3}};
+            REQUIRE_THROWS_AS(WeightLitsRep::create(solver, lits, 1), std::overflow_error);
+            // state is still valid after error
+            REQUIRE_FALSE(solver.seen(b.var()));
+            lits.assign({{b, 1}, {b, 2}});
+            REQUIRE(WeightLitsRep::create(solver, lits, 1).size == 1);
+        }
+        SECTION("smallest weight") {
+            WeightLitVec lits{{a, 1}, {b, INT32_MIN}};
+            REQUIRE_THROWS_AS(WeightLitsRep::create(solver, lits, 1), std::overflow_error);
+            REQUIRE_FALSE(solver.seen(a.var()));
+        }
+        SECTION("negative weights") {
+            WeightLitVec lits{{a, -large}, {b, -large}, {c, 1}};
+            REQUIRE_THROWS_AS(WeightLitsRep::create(solver, lits, large), std::invalid_argument);
+            REQUIRE_FALSE(solver.seen(a.var()));
+            REQUIRE_FALSE(solver.seen(b.var()));
+        }
+    }
     SECTION("testAssertWeightTriviallySat") {
         wlits.assign(1, WeightLiteral{a, 2});
         REQUIRE(impLevel(solver, body, wlits, 0) == 0);
