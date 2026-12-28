@@ -3388,6 +3388,31 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE((stop || libclasp.summary().numOptimal == 3));
     }
 
+    SECTION("testLateCancelIsNotAnInterrupt") {
+        struct Prop : PostPropagator {
+            explicit Prop(ClaspFacade& f, int sig) : facade(&f), signal(sig) {}
+            [[nodiscard]] uint32_t priority() const override { return priority_class_general; }
+            bool                   propagateFixpoint(Solver& s, PostPropagator*) override {
+                if (facade->solving()) { // stop a search whose last conflict is about to be found
+                    facade->interrupt(signal);
+                    return s.force(lit_false);
+                }
+                return true;
+            }
+            ClaspFacade* facade;
+            int          signal;
+        };
+        int signal = GENERATE(-9, 2); // SolveHandle::interrupt(), signal sent to application
+        CAPTURE(signal);
+        lpAdd(libclasp.startAsp(config, true), "{x1}.");
+        libclasp.prepare();
+        libclasp.ctx.master()->addPost(new Prop(libclasp, signal));
+        auto res = libclasp.solve(SolveMode::async).get();
+        REQUIRE(res.unsat());
+        REQUIRE(res.exhausted());
+        REQUIRE(res.interrupted() == (signal == 2));
+    }
+
     SECTION("testAsyncResultDtorCancelsOp") {
         lpAdd(libclasp.startAsp(config, true), "{x1}.");
         libclasp.prepare();

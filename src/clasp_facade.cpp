@@ -1146,7 +1146,7 @@ auto ClaspFacade::stopStep(int signal, bool complete) -> Result {
         else {
             res.flags = static_cast<uint8_t>(step_.numEnum ? Result::res_sat : Result::res_unknown);
         }
-        if (signal) {
+        if (signal && not (complete && signal == SolveStrategy::sig_cancel)) { // a cancel can come too late
             res.flags |= static_cast<uint8_t>(Result::ext_interrupt);
         }
         lower_.clear();
