@@ -1920,6 +1920,29 @@ TEST_CASE("Facade", "[facade]") {
         CHECK(libclasp.solve().sat());
         CHECK(libclasp.summary().numEnum == 1);
     }
+    SECTION("testBodyDuplicateLitAfterEq") {
+        config.solve.numModels = 0;
+        config.asp.erMode      = GENERATE(Asp::LogicProgram::mode_native, Asp::LogicProgram::mode_transform_choice,
+                                          Asp::LogicProgram::mode_transform_scc, Asp::LogicProgram::mode_transform_integ);
+        auto& asp              = libclasp.startAsp(config, false);
+        lpAdd(asp, ":- 2 {not x1, x2, not x3}.\n"
+                   "x2 :- not x3.\n"
+                   "x1 :- x3.\n"
+                   "{x3}.\n");
+        CHECK(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 1);
+    }
+    SECTION("testSumLoopExternalSupport") {
+        config.solve.numModels = 0;
+        config.asp.iterations(GENERATE(0u, 5u));
+        auto& asp = libclasp.startAsp(config, false);
+        lpAdd(asp, "x1 :- not x2.\n"
+                   "{x1} :- 1 {x2=2, x1=1}.\n"
+                   "x3 :- not x1.\n"
+                   "x2 :- not x3.\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 1); // {x1,x2}
+    }
     SECTION("testIncrementalExternalIsNotEq") {
         config.solve.numModels = 0;
         auto iters             = GENERATE(0u, 5u);

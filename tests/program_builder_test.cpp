@@ -564,11 +564,13 @@ TEST_CASE("Logic program", "[asp]") {
         REQUIRE(lp.getAtom(x)->relevant());
         REQUIRE(lp.getAtom(x)->numSupports() == 1);
         const auto* supp = lp.getBody(lp.getAtom(x)->support().node());
-        REQUIRE(supp->hasWeights());
-        REQUIRE(supp->size() == 2);
+        // f is equivalent to "not h" and shares its literal with e, but the two must not be merged:
+        // with e=2, the program loses the answer set {a,b,e,f,g,i}, in which g is supported by f and i.
+        REQUIRE_FALSE(supp->hasWeights());
+        REQUIRE(supp->size() == 3);
         REQUIRE(supp->bound() == 2);
-        REQUIRE(supp->weight(0) + supp->weight(1) == 3);
         REQUIRE(contains(supp->goals(), posLit(e)));
+        REQUIRE(contains(supp->goals(), negLit(8)));
     }
 
     SECTION("testMergeValueBug-139") {

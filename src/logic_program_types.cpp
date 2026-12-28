@@ -1022,6 +1022,25 @@ bool PrgBody::simplifyBody(LogicProgram& prg, bool strong, uint32_t* eqId) {
         int   todos = 0;
         auto  isExt = type() != BodyType::normal;
         auto  dirty = false;
+        newHash     = 0u;
+        // Checks whether the subgoals copied so far already contain (an equivalent of) x with solver literal xLit.
+        auto isDup = [&](Literal x, Literal xLit, bool marked, bool isEq, uint32_t n, uint32_t& pos) {
+            if (marked ? not ctx.marked(xLit) : not isEq && not todo.inBody(x)) {
+                return false;
+            }
+            if (isExt || not marked) {
+                // NOTE: In an extended body, a positive and a negative subgoal sharing the same solver literal must not be
+                //       merged: only the weight of the positive one depends on a (possibly unfounded) atom.
+                auto r = goals().first(n);
+                auto e = std::ranges::find(r, x);
+                pos    = e != r.end() ? static_cast<uint32_t>(e - r.begin()) : id_max;
+                return e != r.end();
+            }
+            if (not x.sign()) {
+                pos = findLit(prg, xLit);
+            }
+            return true;
+        };
         for (Literal *it = j, *end = j + size(); it != end; ++it) {
             auto a     = it->var();
             bool isEq  = a != prg.getRootId(a);
@@ -1047,40 +1066,26 @@ bool PrgBody::simplifyBody(LogicProgram& prg, bool strong, uint32_t* eqId) {
                 }
                 prg.getAtom(a)->removeDep(id(), not it->sign());
             }
-            else if (auto eqPos = id_max; not mark || not ctx.marked(aLit) ||
-                                          (it->sign() && isExt && not lits[eqPos = findLit(prg, aLit)].sign())) {
+            else if (auto eqPos = id_max; not isDup(*it, aLit, mark, isEq, static_cast<uint32_t>(j - lits), eqPos)) {
+                dirty = dirty || (mark && ctx.marked(aLit));
                 if (mark) {
                     ctx.mark(aLit);
                 }
-                assert(isEq || not todo.inBody(*it));
-                auto pos = static_cast<uint32_t>(it - lits);
                 if (isEq) { // remember to add edge for new goal later
-                    if (not todo.inBody(*it)) {
-                        todo.addToBody(*it);
-                        ++todos;
-                    }
-                    else { // duplicate eq lit - merge
-                        assert(isExt);
-                        while (eqPos < pos && lits[eqPos] != *it) { ++eqPos; }
-                        jw = mergeWeights(jw, pos, eqPos);
-                        continue;
-                    }
+                    assert(not todo.inBody(*it));
+                    todo.addToBody(*it);
+                    ++todos;
                 }
-                *j++ = *it; // copy literal and optionally weight
+                auto pos = static_cast<uint32_t>(it - lits);
+                *j++     = *it; // copy literal and optionally weight
                 if (jw) {
                     *jw++ = weight(pos);
                 }
-                if (eqPos != id_max) {
-                    dirty = true;
-                }
             }
-            else { // body contains aLit more than once
-                if (eqPos == id_max && (not it->sign() || isExt)) {
-                    eqPos = findLit(prg, aLit);
-                }
+            else { // body contains subgoal more than once
                 auto remEdge = not isEq;
-                if (not it->sign() && lits[eqPos].sign()) { // keep positive dependencies
-                    if (isEq && not todo.inBody(*it)) {     // remember to add edge for new goal later
+                if (not isExt && not it->sign() && lits[eqPos].sign()) { // keep positive dependencies
+                    if (isEq && not todo.inBody(*it)) {                  // remember to add edge for new goal later
                         todo.addToBody(*it);
                         ++todos;
                     }
