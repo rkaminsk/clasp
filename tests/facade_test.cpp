@@ -1881,6 +1881,90 @@ TEST_CASE("Facade", "[facade]") {
         );
         REQUIRE(libclasp.solve().unsat());
     }
+    SECTION("testAcycTrueEdgesInit") {
+        config.solve.numModels = 0;
+        auto& asp              = libclasp.startAsp(config, false);
+        lpAdd(asp, "{x1}.\n"
+                   "#edge(0,2).\n"
+                   "#edge(2,0) : not x1.\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 1);
+    }
+    SECTION("testAcycIncTrueEdges") {
+        config.solve.numModels        = 0;
+        config.addSolver(0).acycFwd = GENERATE(0u, 1u);
+        CAPTURE(config.solver(0).acycFwd);
+        auto& asp = libclasp.startAsp(config, true);
+        SECTION("cycle over two steps") {
+            lpAdd(asp, "#edge(0,1).\n");
+            REQUIRE(libclasp.solve().sat());
+            libclasp.update();
+            lpAdd(asp, "#edge(1,0).\n");
+            CHECK(libclasp.solve().unsat());
+        }
+        SECTION("cycle in second step") {
+            lpAdd(asp, "#edge(5,6).\n");
+            REQUIRE(libclasp.solve().sat());
+            libclasp.update();
+            lpAdd(asp, "#edge(3,1).\n"
+                       "#edge(1,3).\n");
+            CHECK(libclasp.solve().unsat());
+        }
+        SECTION("self loop closes cycle") {
+            lpAdd(asp, "{x1}.\n"
+                       "#edge(0,1) : not x1.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 2);
+            libclasp.update();
+            lpAdd(asp, "#edge(1,0).\n"
+                       "#edge(0,0) : x1.\n");
+            CHECK(libclasp.solve().unsat());
+        }
+    }
+    SECTION("testAcycIncSharedLiteral") {
+        config.solve.numModels        = 0;
+        config.addSolver(0).acycFwd = GENERATE(0u, 1u);
+        CAPTURE(config.solver(0).acycFwd);
+        auto& asp = libclasp.startAsp(config, true);
+        SECTION("new edges share new literal") {
+            lpAdd(asp, "{x1}.\n"
+                       "#edge(2,0) : x1.\n"
+                       "#edge(3,2).\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 2);
+            libclasp.update();
+            lpAdd(asp, "{x2}.\n"
+                       "#edge(3,0) : x2.\n"
+                       "#edge(0,2) : x2.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 3); // {}, {x1}, {x2}
+        }
+        SECTION("new edge shares old literal") {
+            lpAdd(asp, "{x1}.\n"
+                       "#edge(2,1) : x1.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 2);
+            libclasp.update();
+            lpAdd(asp, "{x2}.\n"
+                       "#edge(1,0) : x2.\n"
+                       "#edge(0,2) : x2.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 3); // {}, {x1}, {x2}
+        }
+        SECTION("new cycle through old edge") {
+            lpAdd(asp, "{x1}.\n"
+                       "#edge(2,1) : x1.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 2);
+            libclasp.update();
+            lpAdd(asp, "{x2;x3}.\n"
+                       "#edge(0,2) : x2.\n"
+                       "#edge(0,3) : x2.\n"
+                       "#edge(1,0) : x3.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 7); // all but {x1,x2,x3}
+        }
+    }
     SECTION("testTransIntegrityKeepsLoops") {
         config.solve.numModels = 0;
         config.asp.iterations(GENERATE(0u, 5u));

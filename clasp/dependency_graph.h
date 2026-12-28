@@ -435,7 +435,7 @@ public:
     void               update();
     auto               finalize(SharedContext& ctx) -> uint32_t;
     [[nodiscard]] bool frozen() const;
-    bool               attach(Solver& s, Constraint& p, uint64_t& genId);
+    void               attach(Solver& s, Constraint& p, uint64_t& genId);
     void               detach(Solver* s, Constraint& p);
 
     [[nodiscard]] auto arc(uint32_t id) const -> const Arc& { return fwdArcs_[id]; }
@@ -450,6 +450,8 @@ public:
     [[nodiscard]] auto nodes() const -> uint32_t { return maxNode_; }
     [[nodiscard]] auto edges() const -> uint32_t { return comEdge_; }
     [[nodiscard]] bool validNode(uint32_t n) const { return n < maxNode_; }
+    //! Returns whether edge ids are unchanged since the call to attach() that set genId.
+    [[nodiscard]] bool sameGeneration(uint64_t genId) const { return static_cast<uint32_t>(genId >> 32) == genCnt_; }
 
 private:
     [[nodiscard]] static constexpr bool validOff(uint32_t n) { return n != UINT32_MAX; }

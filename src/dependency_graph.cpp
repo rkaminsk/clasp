@@ -988,30 +988,25 @@ auto ExtDepGraph::finalize(SharedContext& ctx) -> uint32_t {
     fwdArcs_.push_back(Arc::create(lit_false, UINT32_MAX, UINT32_MAX));
     return comEdge_;
 }
-bool ExtDepGraph::attach(Solver& s, Constraint& p, uint64_t& genId) {
+void ExtDepGraph::attach(Solver& s, Constraint& p, uint64_t& genId) {
     POTASSCO_CHECK_PRE(not s.hasConflict(), "can't attach to conflicting assignment");
     auto count = static_cast<uint32_t>(genId >> 32);
     auto edges = static_cast<uint32_t>(genId);
     POTASSCO_ASSERT(edges <= comEdge_);
-    uint32_t update = count == genCnt_ ? 0u : edges;
-    VarVec   todo;
-    todo.reserve(update);
-    for (auto i : irange(count == genCnt_ ? edges : 0u, comEdge_)) {
+    if (count != genCnt_) {
+        // The ids of the edges have changed: remove all old watches before adding new ones.
+        // NOTE: Watches are only identified by their literal and constraint. Because several edges can have the same
+        // literal, replacing them one by one could remove the new watch of another edge.
+        if (edges) {
+            detach(&s, p);
+        }
+        edges = 0;
+    }
+    for (auto i : irange(edges, comEdge_)) {
         const Arc& a = fwdArcs_[i];
         if (a.head() != a.tail()) {
             if (s.topValue(a.lit.var()) == value_free) {
-                if (not update || s.removeWatch(a.lit, &p, true) == value_false) {
-                    s.addWatch(a.lit, &p, i);
-                }
-                else {
-                    // NOTE: We can't simply rely on Solver::updateWatchData() because two or more edges/watches might
-                    // have the same literal.
-                    // E.g. we could have two watches w0 and w1 for edges {lit = 1, node = 1} and {lit = 1, node = 2}.
-                    // In this case, Solver::updateWatchData() would update the same watch twice (it only looks at the
-                    // literal).
-                    --update;
-                    todo.push_back(i);
-                }
+                s.addWatch(a.lit, &p, i);
             }
             else if (s.isTrue(a.lit)) {
                 p.propagate(s, a.lit, i);
@@ -1021,9 +1016,7 @@ bool ExtDepGraph::attach(Solver& s, Constraint& p, uint64_t& genId) {
             break;
         }
     }
-    for (auto i : todo) { s.addWatch(fwdArcs_[i].lit, &p, i); }
     genId = (static_cast<uint64_t>(genCnt_) << 32) | comEdge_;
-    return count == genCnt_;
 }
 void ExtDepGraph::detach(Solver* s, Constraint& p) {
     if (s) {
@@ -1086,10 +1079,13 @@ bool AcyclicityCheck::init(Solver& s) {
     tags_.assign(graph_->nodes(), tagCnt_ = 0);
     parent_.resize(graph_->nodes());
     solver_ = &s;
-    if (not graph_->attach(s, *this, genId_)) {
+    if (not graph_->sameGeneration(genId_)) {
+        // The ids of the edges have changed. All edges that are already true are enqueued again below.
         todo_.clear();
     }
-    return not s.hasConflict() && (todo_.empty() || AcyclicityCheck::propagateFixpoint(s, nullptr));
+    graph_->attach(s, *this, genId_);
+    // NOTE: Edges in todo_ are propagated in Solver::endInit() once all post propagators are active.
+    return not s.hasConflict();
 }
 
 auto AcyclicityCheck::startSearch() -> uint32_t {
