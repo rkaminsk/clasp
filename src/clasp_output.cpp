@@ -1800,10 +1800,8 @@ void TextOutput::printProgress(ElapsedTime elapsed, const Event& ev, ElapsedTime
             if (const auto* mini = solving->facade->enumerator()->minimizer();
                 mini || solving->facade->ctx.hasMinimize()) {
                 auto levels = mini ? mini->numRules() : 0u;
-                auto bounded =
-                    mini ? std::distance(mini->upper(), std::ranges::find(mini->upper(), mini->upper() + levels,
-                                                                          SharedMinimizeData::maxBound()))
-                         : 0;
+                auto bounded = 0u;
+                while (bounded != levels && mini->upper(bounded) != SharedMinimizeData::maxBound()) { ++bounded; }
                 printKeyValue(Key{"Minimization mode", kw},
                               str(
                                   [](MinimizeMode m) {

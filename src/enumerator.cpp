@@ -274,6 +274,7 @@ void Enumerator::doReset() {}
 void Enumerator::reset() {
     mini_ = nullptr;
     queue_.reset();
+    optimal_    = false;
     model_      = {};
     model_.ctx  = this;
     model_.sym  = 1;
@@ -381,9 +382,11 @@ bool Enumerator::commitComplete() {
         if (tentative()) {
             mini_->markOptimal();
             model_.opt = 1;
+            optimal_   = true;
             return false;
         }
-        model_.opt |= static_cast<uint32_t>(optimize());
+        optimal_    = optimal_ || optimize();
+        model_.opt  = static_cast<uint32_t>(optimal_);
         model_.def |= static_cast<uint32_t>(model_.consequences());
     }
     return true;

@@ -71,6 +71,8 @@ public:
     //! A type for holding sparse vectors of level weights of a multi-level constraint.
     using WeightVec = Vector_t<LevelWeight>;
     using PrioVec   = Vector_t<Weight_t>;
+    //! A type for storing bounds that can be read while another thread updates them.
+    using BoundType = mt::ThreadSafe<Wsum_t>;
     explicit SharedMinimizeData(SumView lhsAdjust, MinimizeMode m = MinimizeMode::optimize);
     //! Increases the reference count of this object.
     auto share() -> ThisType* {
@@ -95,11 +97,11 @@ public:
     [[nodiscard]] auto lower(uint32_t x) const -> Wsum_t;
     //! Returns the upper bound of level x.
     [[nodiscard]] auto upper(uint32_t x) const -> Wsum_t { return upper()[x]; }
-    [[nodiscard]] auto upper() const -> const Wsum_t* { return &(up_ + (gCount_.load() & 1u))->front(); }
+    [[nodiscard]] auto upper() const -> const BoundType* { return up_[gCount_.load() & 1u].get(); }
     //! Returns the sum of level x in the most recent model.
     [[nodiscard]] auto sum(uint32_t x) const -> Wsum_t { return sum()[x]; }
-    [[nodiscard]] auto sum() const -> const Wsum_t* {
-        return (mode_ != MinimizeMode::enumerate) ? upper() : up_[1].data();
+    [[nodiscard]] auto sum() const -> const BoundType* {
+        return (mode_ != MinimizeMode::enumerate) ? upper() : up_[1].get();
     }
     //! Returns the adjustment for level x.
     [[nodiscard]] auto adjust(uint32_t x) const -> Wsum_t { return adjust_[x]; }
@@ -144,7 +146,7 @@ public:
     /*!
      * \pre opt is a pointer to an array of size numRules()
      */
-    auto setOptimum(const Wsum_t* opt) -> SumView;
+    void setOptimum(const Wsum_t* opt);
     //! Marks the current tentative optimum as the final optimum.
     /*!
      * \note Once a final optimum is set, further calls to setOptimum()
@@ -214,11 +216,10 @@ public:
     //@}
 private:
     using CounterType = mt::ThreadSafe<uint32_t>;
-    using LowerType   = mt::ThreadSafe<Wsum_t>;
-    using LowerPtr    = std::unique_ptr<LowerType[]>;
+    using BoundPtr    = std::unique_ptr<BoundType[]>;
     SumVec       adjust_; // initial bound adjustments
-    SumVec       up_[2];  // buffers for update via "double buffering"
-    LowerPtr     lower_;  // (unadjusted) lower bound of constraint
+    BoundPtr     up_[2];  // buffers for update via "double buffering"
+    BoundPtr     lower_;  // (unadjusted) lower bound of constraint
     CounterType  lowPos_; // active lower bound idx
     MinimizeMode mode_;   // how to compare assignments?
     RefCount     count_;  // number of refs to this object

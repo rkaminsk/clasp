@@ -333,9 +333,9 @@ public:
      */
     [[nodiscard]] auto lowerBound() const -> LowerBound;
     //! Returns whether optimization is active.
-    [[nodiscard]] bool optimize() const { return mini_ && mini_->mode() != MinimizeMode::enumerate && model_.opt == 0; }
+    [[nodiscard]] bool optimize() const { return mini_ && mini_->mode() != MinimizeMode::enumerate && not optimal_; }
     //! Returns whether computed models are still tentative.
-    [[nodiscard]] bool tentative() const { return mini_ && mini_->mode() == MinimizeMode::enum_opt && model_.opt == 0; }
+    [[nodiscard]] bool tentative() const { return mini_ && mini_->mode() == MinimizeMode::enum_opt && not optimal_; }
     //! Returns the active minimization constraint if any.
     [[nodiscard]] auto minimizer() const -> Minimizer { return mini_; }
     //! Returns the type of models this enumerator computes.
@@ -383,6 +383,7 @@ private:
     SumVec              costs_;
     LitVec              sym_;
     Model               model_{};
+    bool                optimal_ = false; // NOTE: unlike model_, only changed while no other thread is searching
 };
 
 //! A solver-local (i.e. thread-local) constraint to support enumeration.

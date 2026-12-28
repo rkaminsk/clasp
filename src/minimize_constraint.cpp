@@ -37,7 +37,8 @@ namespace Clasp {
 /////////////////////////////////////////////////////////////////////////////////////////
 SharedMinimizeData::SharedMinimizeData(SumView lhsAdjust, MinimizeMode m)
     : adjust_(lhsAdjust.data(), lhsAdjust.data() + lhsAdjust.size())
-    , lower_(std::make_unique<LowerType[]>(lhsAdjust.size()))
+    , up_{std::make_unique<BoundType[]>(lhsAdjust.size()), std::make_unique<BoundType[]>(lhsAdjust.size())}
+    , lower_(std::make_unique<BoundType[]>(lhsAdjust.size()))
     , mode_(m)
     , count_(1)
     , optGen_(0) {
@@ -56,8 +57,9 @@ void SharedMinimizeData::resetBounds() {
     optGen_ = 0;
     for (auto& low : std::span{lower_.get(), numRules()}) { low.store(0); }
     lowPos_.store(numRules());
-    up_[0].assign(numRules(), maxBound());
-    up_[1].assign(numRules(), maxBound());
+    for (auto& up : up_) {
+        for (auto& bound : std::span{up.get(), numRules()}) { bound.store(maxBound()); }
+    }
     const WeightLiteral* lit = lits;
     for (auto wIt = weights.begin(), end = weights.end(); wIt != end; ++wIt) {
         assert(wIt->weight >= 0);
@@ -77,8 +79,8 @@ void SharedMinimizeData::resetBounds() {
 bool SharedMinimizeData::setMode(MinimizeMode m, SumView bound) {
     mode_ = m;
     if (not bound.empty()) {
-        SumVec& opt = up_[0];
-        bool    ok  = false;
+        std::span opt{up_[0].get(), numRules()};
+        bool      ok = false;
         gCount_.store(0);
         optGen_        = 0;
         auto boundSize = std::min(size32(bound), numRules());
@@ -89,10 +91,10 @@ bool SharedMinimizeData::setMode(MinimizeMode m, SumView bound) {
             if (b < l && not ok) {
                 return false;
             }
-            opt[i] = b;
-            ok     = ok || b > l;
+            opt[i].store(b);
+            ok = ok || b > l;
         }
-        for (auto& b : drop(opt, boundSize)) { b = maxBound(); }
+        for (auto& b : opt.subspan(boundSize)) { b.store(maxBound()); }
     }
     return true;
 }
@@ -112,14 +114,13 @@ auto SharedMinimizeData::attach(Solver& s, const OptParams& params, bool addRef)
     return ret;
 }
 
-auto SharedMinimizeData::setOptimum(const Wsum_t* newOpt) -> SumView {
+void SharedMinimizeData::setOptimum(const Wsum_t* newOpt) {
     if (optGen_) {
-        return up_[(optGen_ & 1u)];
+        return;
     }
     uint32_t g = gCount_.load();
     uint32_t n = 1u - (g & 1u);
-    SumVec&  u = up_[n];
-    u.assign(newOpt, newOpt + numRules());
+    for (auto i : irange(numRules())) { up_[n][i].store(newOpt[i]); }
     assert(mode() != MinimizeMode::enumerate || n == 1);
     if (mode() != MinimizeMode::enumerate) {
         if (++g == 0) {
@@ -127,7 +128,6 @@ auto SharedMinimizeData::setOptimum(const Wsum_t* newOpt) -> SumView {
         }
         gCount_.store(g);
     }
-    return u;
 }
 void SharedMinimizeData::setLower(uint32_t lev, Wsum_t low) { lower_[lev].store(low); }
 auto SharedMinimizeData::incLower(uint32_t lev, Wsum_t low) -> Wsum_t {
@@ -549,79 +549,82 @@ bool DefaultMinimize::updateBounds(bool applyStep) {
     // Any bound can change below, hence the current sum must be compared from scratch.
     actLev_ = 0;
     pos_    = shared_->lits;
-    for (;;) {
-        const uint32_t seq    = shared_->generation();
-        const Wsum_t*  upper  = shared_->upper();
-        Wsum_t*        myLow  = step_.type ? end() : nullptr;
-        Wsum_t*        bound  = opt();
-        uint32_t       appLev = applyStep ? step_.lev : size_;
-        bool           better = false; // true if solutions can be better on some previous level
-        for (auto i : irange(size_)) {
-            Wsum_t u = upper[i], b = bound[i];
-            if (i != appLev) {
-                Wsum_t l = shared_->lower(i);
-                if (myLow) {
-                    if (i > step_.lev || l > myLow[i]) {
-                        myLow[i] = l;
-                    }
-                    else {
-                        l = myLow[i];
-                    }
-                }
-                if (i > appLev) {
-                    bound[i] = SharedData::maxBound();
-                }
-                else if (u >= l || better) {
-                    bound[i] = u;
-                    better   = better || u > l;
-                }
-                else {
-                    stepInit(size_);
-                    return false;
-                }
-                continue;
-            }
-            if (step_.type) {
-                Wsum_t l = (stepLow() = std::max(myLow[i], shared_->lower(i)));
-                if (u < l) { // path exhausted?
-                    stepInit(size_);
-                    return false;
-                }
-                if (b < l) { // tentative bound too strong?
-                    return false;
-                }
-                if (b < u) { // existing step?
-                    assert(std::count(bound + i + 1, bound + size_, SharedData::maxBound()) ==
-                           static_cast<int>(size_ - (i + 1)));
-                    return true;
-                }
-                if (u == l) { // done with the current level?
-                    bound[i] = u;
-                    std::fill(bound + i + 1, bound + size_, SharedData::maxBound()); // no steps yet
-                    stepInit(++appLev);
-                    continue;
-                }
-                assert(u > l && b > l);
-                Wsum_t diff = u - l;
-                auto   half = static_cast<uint32_t>((diff >> 1) | (diff & 1));
-                if (step_.type == OptParams::bb_inc) {
-                    step_.size = std::min(step_.size, half);
-                }
-                else if (step_.type == OptParams::bb_dec) {
-                    if (not step_.size) {
-                        step_.size = static_cast<uint32_t>(diff);
-                    }
-                    else {
-                        step_.size = half;
-                    }
-                }
-            }
-            assert(step_.size != 0);
-            bound[i] = u - step_.size;
-        }
+    // Other threads might store new bounds in the meantime. Never mix the bounds of different models because the result
+    // could be stronger than any of them.
+    Wsum_t* upper = temp();
+    for (uint32_t seq;;) {
+        seq = shared_->generation();
+        std::copy_n(shared_->upper(), size_, upper);
         if (seq == shared_->generation()) {
             break;
         }
+    }
+    Wsum_t*        myLow  = step_.type ? end() : nullptr;
+    Wsum_t*        bound  = opt();
+    uint32_t       appLev = applyStep ? step_.lev : size_;
+    bool           better = false; // true if solutions can be better on some previous level
+    for (auto i : irange(size_)) {
+        Wsum_t u = upper[i], b = bound[i];
+        if (i != appLev) {
+            Wsum_t l = shared_->lower(i);
+            if (myLow) {
+                if (i > step_.lev || l > myLow[i]) {
+                    myLow[i] = l;
+                }
+                else {
+                    l = myLow[i];
+                }
+            }
+            if (i > appLev) {
+                bound[i] = SharedData::maxBound();
+            }
+            else if (u >= l || better) {
+                bound[i] = u;
+                better   = better || u > l;
+            }
+            else {
+                stepInit(size_);
+                return false;
+            }
+            continue;
+        }
+        if (step_.type) {
+            Wsum_t l = (stepLow() = std::max(myLow[i], shared_->lower(i)));
+            if (u < l) { // path exhausted?
+                stepInit(size_);
+                return false;
+            }
+            if (b < l) { // tentative bound too strong?
+                return false;
+            }
+            if (b < u) { // existing step?
+                assert(std::count(bound + i + 1, bound + size_, SharedData::maxBound()) ==
+                       static_cast<int>(size_ - (i + 1)));
+                return true;
+            }
+            if (u == l) { // done with the current level?
+                bound[i] = u;
+                std::fill(bound + i + 1, bound + size_, SharedData::maxBound()); // no steps yet
+                stepInit(++appLev);
+                continue;
+            }
+            assert(u > l && b > l);
+            Wsum_t diff = u - l;
+            auto   half = static_cast<uint32_t>((diff >> 1) | (diff & 1));
+            if (step_.type == OptParams::bb_inc) {
+                step_.size = std::min(step_.size, half);
+            }
+            else if (step_.type == OptParams::bb_dec) {
+                if (not step_.size) {
+                    step_.size = static_cast<uint32_t>(diff);
+                }
+                else {
+                    step_.size = half;
+                }
+            }
+        }
+        assert(step_.size != 0);
+        bound[i] = u - step_.size;
     }
     return step_.lev != size_ || not applyStep;
 }
