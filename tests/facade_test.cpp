@@ -32,6 +32,7 @@
 #include <clasp/model_enumerators.h>
 #include <clasp/solver.h>
 #if CLASP_HAS_THREADS
+#include <atomic>
 #include <clasp/mt/thread.h>
 #endif
 
@@ -3318,6 +3319,73 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE(it.interrupt());
         REQUIRE(it.interrupted());
         REQUIRE(onFinish.waitFor(toMillis(0.1)));
+    }
+
+    SECTION("testStopBeforeOptimalModelsAreEnumerated") {
+        struct Handler : EventHandler {
+            explicit Handler(ClaspFacade& f) : facade(&f) {
+                setVerbosity(Event::subsystem_solve, Event::verbosity_max);
+            }
+            void onEvent(const Event& ev) override {
+                using Clasp::mt::MessageEvent;
+                if (const auto* m = event_cast<MessageEvent>(ev);
+                    m && m->operation() == MessageEvent::sync && m->action() == MessageEvent::sent && ++syncs == stopAt) {
+                    facade->interrupt(-9);
+                }
+            }
+            ClaspFacade*     facade;
+            std::atomic<int> syncs{0};
+            int              stopAt = 0;
+        } handler(libclasp);
+        bool stop      = GENERATE(false, true);
+        handler.stopAt = stop ? 2 : 0; // first sync: threads started, second sync: optimum found
+        auto mode    = GENERATE(SolveMode::def, SolveMode::yield);
+        CAPTURE(stop, mode);
+        config.solve.numModels = 0;
+        config.solve.optMode   = MinimizeMode::enum_opt;
+        config.solve.setSolvers(2);
+        libclasp.ctx.setEventHandler(&handler);
+        lpAdd(libclasp.startAsp(config, true),
+              "{x1;x2;x3}. :- not x1, not x2, not x3. #minimize{x1=1,x2=1,x3=1}.");
+        libclasp.prepare();
+        auto it = libclasp.solve(mode);
+        while (it.next()) {}
+        auto res = it.get();
+        REQUIRE(res.sat());
+        REQUIRE(res.exhausted() == not stop);
+        REQUIRE(res.interrupted() == stop);
+        REQUIRE((stop || libclasp.summary().numOptimal == 3));
+    }
+    SECTION("testCancelWhileRestartingForOptimalModels") {
+        struct Prop : PostPropagator {
+            explicit Prop(ClaspFacade& f) : facade(&f) {}
+            [[nodiscard]] uint32_t priority() const override { return priority_reserved_msg; }
+            bool                   propagateFixpoint(Solver&, PostPropagator*) override {
+                if (stop && facade->solving() && not facade->enumerator()->tentative()) {
+                    facade->interrupt(-9); // optimum found but optimal models are not yet enumerated
+                }
+                return true;
+            }
+            ClaspFacade* facade;
+            bool         stop = false;
+        };
+        bool stop = GENERATE(false, true);
+        auto mode = GENERATE(SolveMode::def, SolveMode::yield, SolveMode::async, SolveMode::async_yield);
+        CAPTURE(stop, mode);
+        config.solve.numModels = 0;
+        config.solve.optMode   = MinimizeMode::enum_opt;
+        lpAdd(libclasp.startAsp(config, true), "{x1;x2;x3}. :- not x1, not x2, not x3. #minimize{x1=1,x2=1,x3=1}.");
+        libclasp.prepare();
+        auto* prop = new Prop(libclasp);
+        prop->stop = stop;
+        libclasp.ctx.master()->addPost(prop);
+        auto it = libclasp.solve(mode);
+        while (it.next()) {}
+        auto res = it.get();
+        REQUIRE(res.sat());
+        REQUIRE(res.exhausted() == not stop);
+        REQUIRE(res.interrupted() == stop);
+        REQUIRE((stop || libclasp.summary().numOptimal == 3));
     }
 
     SECTION("testAsyncResultDtorCancelsOp") {

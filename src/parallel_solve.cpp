@@ -452,9 +452,6 @@ void ParallelSolve::joinThreads() {
         destroyThread(i);
         reportProgress(*s, "destroyed");
     }
-    if (shared_->complete()) {
-        enumerator().commitComplete();
-    }
     thread_[master_id]->handleTerminateMessage();
     shared_->ctx->setWinner(winner);
     shared_->nextId = 1;
@@ -562,6 +559,10 @@ void ParallelSolve::solveParallel(uint32_t id) {
     }
     assert(shared_->terminate() || thread_[id]->error());
     auto remaining = shared_->leaveAlgorithm();
+    if (remaining == 0 && shared_->complete() && not enumerator().commitComplete()) {
+        // Terminated after the optimum was found but before all threads agreed to enumerate the optimal models.
+        shared_->clearControl(SharedData::complete_flag);
+    }
     // update stats
     s.stats.accu(agg);
     if (id != master_id) {

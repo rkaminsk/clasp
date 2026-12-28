@@ -582,7 +582,10 @@ auto SequentialSolve::doNext(Val_t last) -> Val_t {
             if (enumerator().commitUnsat(s)) {
                 reportUnsat(s);
             }
-            else if (enumerator().commitComplete() || not restart(s, path())) {
+            else if (interrupted()) { // conflict can stem from the interrupt
+                return value_free;
+            }
+            else if (enumerator().commitComplete() || (not restart(s, path()) && not interrupted())) {
                 break;
             }
             else {
@@ -629,12 +632,16 @@ bool SequentialSolve::doSolve(SharedContext& ctx, LitView assume) {
             reportUnsat(s);
             enumerator().update(s);
         }
+        else if (interrupted()) { // conflict can stem from the interrupt
+            more = true;
+            break;
+        }
         else if (enumerator().commitComplete()) {
             more = false;
             break;
         }
         else {
-            more = restart(s, assume);
+            more = restart(s, assume) || interrupted();
         }
     }
     enumerator().end(s);
