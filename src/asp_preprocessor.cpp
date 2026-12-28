@@ -160,23 +160,42 @@ bool Preprocessor::classifyProgram() {
     return not prg_->hasConflict();
 }
 
-auto Preprocessor::transformUnaryDisjunction(PrgDisj* disj) -> PrgAtom* {
+// Replaces the disjunction with a single remaining atom in the heads of its supporting bodies.
+// Truth values are propagated between the bodies and the atom because the bodies might already have been
+// assigned (and propagated) before the atom became their head.
+// RETURN: false on conflict; `out` is the atom if it is a new head of some body and nullptr otherwise.
+bool Preprocessor::transformUnaryDisjunction(PrgDisj* disj, PrgAtom*& out) {
+    assert(disj->relevant() && disj->size() == 1);
+    out        = nullptr;
     auto* last = prg_->getRootAtom(disj->atoms()[0]);
     disj->disconnect(*prg_);
-    if (last->relevant() && not last->isFact() && last->value() != value_false) {
+    if (not last->isFact()) {
         for (auto e : disj->supports()) {
-            if (auto* rb = prg_->getRootBody(e.node()); rb->relevant()) {
+            auto* rb = prg_->getRootBody(e.node());
+            if (not rb->relevant() || rb->value() == value_false) {
+                continue; // rule is redundant
+            }
+            if (last->relevant() && last->value() != value_false) {
                 rb->addHead(last, PrgEdge::normal);
+                out = last;
+                if (auto v = rb->value();
+                    v != value_free && not prg_->assignValue(last, v, PrgEdge::newEdge(*rb, PrgEdge::normal))) {
+                    return false;
+                }
+            }
+            else if (not rb->assignValue(value_false) || not rb->propagateValue(*prg_)) {
+                // rule is an integrity constraint
+                prg_->setConflict();
+                return false;
             }
         }
-        last->markDirty();
     }
-    else {
-        last = nullptr;
+    if (out) {
+        out->markDirty();
     }
     disj->clearSupports();
     disj->markRemoved();
-    return last;
+    return true;
 }
 auto Preprocessor::simplifyClassifiedProgram(bool more) -> Val_t {
     auto res = value_true;
@@ -185,9 +204,14 @@ auto Preprocessor::simplifyClassifiedProgram(bool more) -> Val_t {
     }
     if (res != value_false) {
         for (auto* dis : prg_->disjunctions()) {
-            if (dis->relevant() && dis->size() == 1u) {
-                transformUnaryDisjunction(dis);
+            if (PrgAtom* atom = nullptr;
+                dis->relevant() && dis->size() == 1u && not transformUnaryDisjunction(dis, atom)) {
+                res = value_false;
+                break;
             }
+        }
+        if (res != value_false && not prg_->propagate()) {
+            res = value_false;
         }
     }
     VarVec& supported = prg_->getSupportedBodies(false);
@@ -359,12 +383,20 @@ bool Preprocessor::addHeadsToUpper(const PrgBody* body) {
     }
     if (not defer_.empty()) {
         for (auto support = PrgEdge::newEdge(*body, PrgEdge::normal); auto id : defer_) {
-            if (auto* disj = prg_->getDisj(id); ok && disj->relevant() && disj->value() != value_false) {
+            if (not ok || body->value() == value_false) {
+                // The body no longer supports its heads: the remaining disjunctions are handled via their other bodies.
+                break;
+            }
+            if (auto* disj = prg_->getDisj(id); disj->relevant() && disj->value() != value_false) {
                 assert(disj->size() == 1 && not disj->inUpper());
-                if (auto* atom = transformUnaryDisjunction(disj); atom && not atom->inUpper()) {
+                PrgAtom* atom = nullptr;
+                ok            = transformUnaryDisjunction(disj, atom);
+                if (ok && atom && not atom->inUpper()) {
+                    // NOTE: an atom in the upper closure already got its supports in transformUnaryDisjunction()
                     ok = addAtomToUpper(atom, support);
                     atom->addSupport(support, PrgHead::no_simplify);
                 }
+                ok = ok && prg_->propagate(false);
             }
         }
         defer_.clear();

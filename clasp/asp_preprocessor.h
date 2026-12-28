@@ -100,7 +100,7 @@ private:
     };
     bool classifyProgram();
     auto simplifyClassifiedProgram(bool more) -> Val_t;
-    auto transformUnaryDisjunction(PrgDisj* disj) -> PrgAtom*;
+    bool transformUnaryDisjunction(PrgDisj* disj, PrgAtom*& out);
     auto addBodyVar(uint32_t bodyId) -> PrgBody*;
     bool addHeadsToUpper(const PrgBody* body);
     bool addDisjToUpper(PrgDisj* disj, PrgEdge support);

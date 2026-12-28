@@ -1904,6 +1904,80 @@ TEST_CASE("Facade", "[facade]") {
         REQUIRE(libclasp.solve().sat());
         CHECK(libclasp.summary().numEnum == 3);
     }
+    SECTION("testDlpUnaryDisjunction") {
+        config.solve.numModels = 0;
+        auto iters             = GENERATE(0u, 1u, 5u);
+        auto bp                = GENERATE(false, true);
+        CAPTURE(iters, bp);
+        config.asp.iterations(iters);
+        config.asp.backprop = bp;
+        auto& asp           = libclasp.startAsp(config, false);
+        SECTION("atom already in upper closure") {
+            lpAdd(asp, "x_1 :- not x_2.\n"
+                       "x_2 | x_3 :- x_4.\n"
+                       ":- not x_1.\n"
+                       "{x_2}.\n"
+                       "x_1 :- x_2, x_3.\n"
+                       ":- x_3.\n"
+                       "x_4.\n");
+            CHECK(libclasp.solve().unsat());
+        }
+        SECTION("shared atom") {
+            lpAdd(asp, "x_1 | x_2 :- not x_3.\n"
+                       "x_1 | x_4.\n"
+                       "x_3 :- x_1.\n"
+                       "x_1 | x_2.\n"
+                       ":- x_4.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 1);
+        }
+        SECTION("false body") {
+            lpAdd(asp, "x_1 | x_2 :- x_3, x_4.\n"
+                       ":- x_5, x_3.\n"
+                       "x_4 | x_5.\n"
+                       "x_5 :- x_3.\n"
+                       "x_4 :- x_5.\n"
+                       "x_5 :- not x_2.\n"
+                       "{x_3}.\n"
+                       ":- x_2.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 1);
+        }
+        SECTION("unary after backpropagation") {
+            lpAdd(asp, ":- x_1, x_2.\n"
+                       "{x_1}.\n"
+                       "x_2.\n"
+                       "x_1 | x_3 :- x_4.\n"
+                       ":- x_3.\n"
+                       "x_4.\n");
+            CHECK(libclasp.solve().unsat());
+        }
+        SECTION("unit body of false atom") {
+            lpAdd(asp, "x_1 | x_2 :- not x_3.\n"
+                       ":- x_1, x_4.\n"
+                       "{x_1}.\n"
+                       "x_5 :- not x_6.\n"
+                       "x_4.\n"
+                       "x_1 | x_2 :- x_5.\n"
+                       ":- x_2.\n");
+            CHECK(libclasp.solve().unsat());
+        }
+        SECTION("body becomes false between its unary disjunctions") {
+            lpAdd(asp, "x_1 :- x_5.\n"
+                       ":- x_1, x_2.\n"
+                       "{x_1}.\n"
+                       "x_2.\n"
+                       "{x_3}.\n"
+                       "{x_4}.\n"
+                       "x_1 | x_6 :- x_3.\n"
+                       "x_5 | x_7 :- x_3.\n"
+                       "x_5 | x_7 :- x_4.\n"
+                       ":- x_6.\n"
+                       ":- x_7.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().numEnum == 1);
+        }
+    }
     SECTION("testIncConflictInSimplifyIsNotLost") {
         config.solve.numModels = 0;
         auto iters             = GENERATE(0u, 1u, 5u);
