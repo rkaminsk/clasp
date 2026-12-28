@@ -555,6 +555,7 @@ bool DefaultMinimize::updateBounds(bool applyStep) {
         Wsum_t*        myLow  = step_.type ? end() : nullptr;
         Wsum_t*        bound  = opt();
         uint32_t       appLev = applyStep ? step_.lev : size_;
+        bool           better = false; // true if solutions can be better on some previous level
         for (auto i : irange(size_)) {
             Wsum_t u = upper[i], b = bound[i];
             if (i != appLev) {
@@ -570,8 +571,9 @@ bool DefaultMinimize::updateBounds(bool applyStep) {
                 if (i > appLev) {
                     bound[i] = SharedData::maxBound();
                 }
-                else if (u >= l) {
+                else if (u >= l || better) {
                     bound[i] = u;
+                    better   = better || u > l;
                 }
                 else {
                     stepInit(size_);
@@ -854,7 +856,7 @@ auto MinimizeBuilder::build(SharedContext& ctx) -> SharedData* {
 UncoreMinimize::UncoreMinimize(SharedMinimizeData* d, const OptParams& params)
     : MinimizeConstraint(d)
     , enum_(nullptr)
-    , sum_(std::make_unique<Wsum_t[]>(d->numRules()))
+    , sum_(std::make_unique<Wsum_t[]>(d->numRules() * 2u))
     , auxInit_(UINT32_MAX)
     , auxAdd_(0)
     , freeOpen_(0)
@@ -950,7 +952,7 @@ bool UncoreMinimize::integrate(Solver& s) {
     }
     for (auto gGen = shared_->generation(); gGen != gen_;) {
         gen_   = gGen;
-        upper_ = shared_->upper(level_);
+        upper_ = activeUpper();
         gGen   = shared_->generation();
     }
     // Try to integrate the constraint.
@@ -1021,9 +1023,9 @@ bool UncoreMinimize::initLevel(Solver& s) {
     Weight_t maxW = 1;
     uint32_t next = 1 - init_;
     for (uint32_t level = (level_ + next), n = 1; level <= shared_->maxLevel() && assume_.empty(); ++level) {
-        level_ = level;
+        nextLevel(level);
         lower_ = 0;
-        upper_ = shared_->upper(level_);
+        upper_ = activeUpper();
         for (const auto& wl : *shared_) {
             if (Weight_t w = shared_->weight(wl, level_)) {
                 Literal x = wl.lit;
@@ -1170,7 +1172,8 @@ bool UncoreMinimize::pushPath(Solver& s) {
         if (low) {
             shared_->incLower(level_, lower_);
         }
-        push  = not push || maxW > fixW;
+        // NOTE: Level-0 cores found above can raise lower_ above upper_. In that case, there is nothing left to push.
+        push  = lower_ <= upper_ && (not push || maxW > fixW);
         aTop_ = s.rootLevel();
         POTASSCO_CHECK_PRE(s.decisionLevel() == s.rootLevel(), "pushPath must be called on root level (%u:%u)",
                            s.rootLevel(), s.decisionLevel());
@@ -1248,8 +1251,8 @@ bool UncoreMinimize::valid(Solver& s) {
     do {
         gen_            = shared_->generation();
         const auto* rhs = shared_->upper();
-        upper_          = rhs[level_];
-        for (uint32_t i = level_; i != end && (cmp = sum_[i] <=> rhs[i]) == 0; ++i) {}
+        upper_          = activeUpper();
+        for (uint32_t i = 0; i != end && (cmp = sum_[i] <=> rhs[i]) == 0; ++i) {}
     } while (gen_ != shared_->generation());
     if (s.numFreeVars() != 0) {
         sum_[0] = -1;
@@ -1257,8 +1260,9 @@ bool UncoreMinimize::valid(Solver& s) {
     if (cmp < 0 || (cmp == 0 && not shared_->checkNext())) {
         return true;
     }
-    if (addNext(s)) {
-        pushPath(s);
+    if (addNext(s) && pushPath(s) && lower_ > upper_) { // level is exhausted
+        next_ = 1u;
+        s.setStopConflict();
     }
     return false;
 }
@@ -1273,7 +1277,7 @@ bool UncoreMinimize::handleModel(Solver& s) {
     shared_->setOptimum(sum_.get());
     next_  = shared_->checkNext();
     gen_   = shared_->generation();
-    upper_ = shared_->upper(level_);
+    upper_ = activeUpper();
     POTASSCO_ASSERT(not next_ || disj_ || todo_.shrink() || nextW_ || lower_ == sum_[level_],
                     "Unexpected lower bound on model!");
     return true;
@@ -1326,7 +1330,6 @@ bool UncoreMinimize::handleUnsat(Solver& s, bool up, LitVec& out) {
 
 bool UncoreMinimize::addNext(Solver& s, bool allowInit) {
     popPath(s, 0);
-    const auto cmp = lower_ <=> upper_; // NOTE: the difference could overflow
     if (disj_) {
         for (auto cores = todo_.view(); not cores.empty();) {
             // find the end of next (null-terminated) core
@@ -1340,9 +1343,11 @@ bool UncoreMinimize::addNext(Solver& s, bool allowInit) {
         }
         todo_.clear(false);
     }
-    else if (todo_.shrink() && (not todo_.shrinkNext(*this, value_true) || cmp >= 0)) {
+    else if (todo_.shrink() && (not todo_.shrinkNext(*this, value_true) || lower_ >= upper_)) {
         resetTrim(s);
     }
+    // NOTE: Adding cores above can raise lower_. Hence, it must only be compared here.
+    const auto cmp = lower_ <=> upper_; // NOTE: the difference could overflow
     next_ = 0;
     disj_ = 0;
     if (cmp >= 0) {
@@ -1355,7 +1360,7 @@ bool UncoreMinimize::addNext(Solver& s, bool allowInit) {
                 initLevel(s);
             }
             else if (level_ != shared_->maxLevel()) {
-                level_ += (1u - init_);
+                nextLevel(level_ + (1u - init_));
             }
         }
     }
@@ -1636,6 +1641,23 @@ bool UncoreMinimize::fixLit(Solver& s, Literal p) {
         fix_.push_back(p);
     }
     return not s.hasConflict() && s.force(p, this);
+}
+// Continues with the given level. The costs of previous levels are fixed from now on.
+void UncoreMinimize::nextLevel(uint32_t level) {
+    if (level != level_) {
+        fixedCosts()[level_] = lower_;
+        level_               = level;
+    }
+}
+// Returns the upper bound of the active level. There is none if the costs of some previous level are already better than
+// the current (initial) bound or the last model.
+auto UncoreMinimize::activeUpper() -> Wsum_t {
+    for (auto i : irange(shared_->optimize() ? level_ : 0u)) {
+        if (shared_->upper(i) > fixedCosts()[i]) {
+            return SharedData::maxBound();
+        }
+    }
+    return shared_->upper(level_);
 }
 // Fixes any remaining assumptions of the active optimization level.
 bool UncoreMinimize::fixLevel(Solver& s) {

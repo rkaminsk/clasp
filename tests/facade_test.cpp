@@ -2023,6 +2023,104 @@ TEST_CASE("Facade", "[facade]") {
         CHECK(libclasp.summary().costs()[0] == 3);
         CHECK(libclasp.summary().costs()[1] == 2);
     }
+    SECTION("testUncoreInitialBounds") {
+        // the bound of the last level is irrelevant because the optimum is better than the bound on the previous level
+        config.solve.numModels       = 0;
+        config.solve.optMode         = MinimizeMode::enum_opt;
+        config.solve.optBound        = {6, 4, -2};
+        config.addSolver(0).opt.type = OptParams::type_usc;
+        lpAdd(libclasp.startAsp(config, false),
+              "{x1;x2;x3;x4;x5;x6}.\n"
+              ":- not x3, not x5.\n"
+              ":- x1, not x4, x3.\n"
+              ":- not x4, x2.\n"
+              ":- x3, not x4.\n"
+              ":- x6, x1, not x4.\n"
+              ":- x3, not x6, x5.\n"
+              ":- not x3, not x2.\n"
+              ":- not x6.\n"
+              "#minimize{x2=-3, not x5=4, x6=-1, x3=1}@0.\n"
+              "#minimize{x3=1}@1.\n"
+              "#minimize{x3=2, x2=3, x5=4, x4=1, x6=3, x1=3}@2.\n");
+        libclasp.prepare();
+        libclasp.ctx.master()->addPost(new Limit());
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().optimum());
+        REQUIRE(libclasp.summary().optimal() == 1);
+        CHECK(libclasp.summary().costs()[0] == 6);
+        CHECK(libclasp.summary().costs()[1] == 1);
+        CHECK(libclasp.summary().costs()[2] == 4);
+    }
+    SECTION("testUncoreInitialBoundTooLow") {
+        // the lower bound exceeds the initial bound while assumptions are pushed after a model was found
+        config.solve.numModels       = 0;
+        config.solve.optMode         = MinimizeMode::enum_opt;
+        config.solve.optBound        = {-1};
+        config.addSolver(0).opt.type = OptParams::type_usc;
+        config.addSolver(0).opt.opts = OptParams::usc_disjoint;
+        lpAdd(libclasp.startAsp(config, false), "{x1;x2;x3;x4;x5;x6}.\n"
+                                                ":- x1, x6.\n"
+                                                ":- x6, not x2, x3.\n"
+                                                ":- not x5, x6.\n"
+                                                ":- not x5, x1.\n"
+                                                ":- x4, not x6.\n"
+                                                ":- not x4, x6, x5.\n"
+                                                "#minimize{x5=1, x4=-1, x1=-1, not x2=1}.\n");
+        libclasp.prepare();
+        libclasp.ctx.master()->addPost(new Limit());
+        REQUIRE(libclasp.solve().unsat());
+    }
+    SECTION("testUncoreInitialBoundExceededByCores") {
+        // the lower bound equals the initial bound of the first level but adding the remembered cores raises it further
+        config.solve.numModels       = 0;
+        config.solve.optBound        = {2, 0, 0};
+        config.addSolver(0).opt.type = OptParams::type_usc;
+        config.addSolver(0).opt.opts = OptParams::usc_disjoint;
+        lpAdd(libclasp.startAsp(config, false), "{x1;x2;x3;x4;x5}.\n"
+                                                ":- not x5, not x4, not x1.\n"
+                                                ":- not x5, x4.\n"
+                                                ":- not x1, x4.\n"
+                                                ":- x4, not x3.\n"
+                                                "#minimize{not x3=3, x4=-1, not x5=-2}@1.\n"
+                                                "#minimize{x3=1, x2=1, x4=-2, x1=3, x5=3}@2.\n");
+        libclasp.prepare();
+        libclasp.ctx.master()->addPost(new Limit());
+        REQUIRE(libclasp.solve().unsat());
+    }
+    SECTION("testInitialBoundsAreLexicographic") {
+        // a bound on a lower level is irrelevant if some higher level is better than its bound
+        auto  type  = GENERATE(OptParams::type_bb, OptParams::type_usc);
+        auto  algo  = GENERATE(0u, 1u, 2u, 3u);
+        auto  mode  = GENERATE(MinimizeMode::optimize, MinimizeMode::enum_opt);
+        auto& opt   = config.addSolver(0).opt;
+        opt.type    = type;
+        opt.algo    = algo;
+        CAPTURE(type, algo, mode);
+        config.solve.numModels = 0;
+        config.solve.optMode   = mode;
+        SECTION("fixed level") {
+            config.solve.optBound = {1, 1};
+            lpAdd(libclasp.startAsp(config, false), "{x1}. x2.\n"
+                                                    "#minimize{x1}@1.\n"
+                                                    "#minimize{x2=2}@0.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().costs()[0] == 0);
+            CHECK(libclasp.summary().costs()[1] == 2);
+        }
+        SECTION("several levels") {
+            config.solve.optBound = {1, 1, -2};
+            lpAdd(libclasp.startAsp(config, false), "{x1;x2;x3}. x4.\n"
+                                                    ":- not x1, not x2.\n"
+                                                    "#minimize{x1, x2}@2.\n"
+                                                    "#minimize{x4=2, x3=-2}@1.\n"
+                                                    "#minimize{x3=3, x4=-1}@0.\n");
+            REQUIRE(libclasp.solve().sat());
+            CHECK(libclasp.summary().costs()[0] == 1);
+            CHECK(libclasp.summary().costs()[1] == 0);
+            CHECK(libclasp.summary().costs()[2] == 2);
+        }
+        REQUIRE(libclasp.summary().optimum());
+    }
     SECTION("testTransIntegrityKeepsLoops") {
         config.solve.numModels = 0;
         config.asp.iterations(GENERATE(0u, 5u));

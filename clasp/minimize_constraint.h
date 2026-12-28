@@ -591,6 +591,9 @@ private:
     void               resetTrim(Solver& s);
     bool               push(Solver& s, Literal p, uint32_t id);
     void               forceStop(Solver& s);
+    void               nextLevel(uint32_t level);
+    [[nodiscard]] auto activeUpper() -> Wsum_t;
+    [[nodiscard]] auto fixedCosts() -> Wsum_t* { return sum_.get() + shared_->numRules(); }
     auto               computeSum(const Solver& s) const -> Wsum_t*; // NOLINT(modernize-use-nodiscard)
     [[nodiscard]] bool validLowerBound() const {
         return lower_ < upper_ || (lower_ == upper_ && level_ == shared_->maxLevel() && not shared_->checkNext());
@@ -598,7 +601,7 @@ private:
     [[nodiscard]] bool done() const;
     // data
     EnumPtr       enum_;       // for supporting (optimal) model enumeration in parallel mode
-    BoundPtr      sum_;        // costs of active model
+    BoundPtr      sum_;        // costs of active model followed by fixed costs of previous levels
     LitTable      litData_;    // data for active literals (tag lits for cores + lits from active minimize)
     CoreTable     open_;       // open cores, i.e. relaxable and referenced by an assumption
     ConstraintVec closed_;     // closed cores represented as weight constraints
