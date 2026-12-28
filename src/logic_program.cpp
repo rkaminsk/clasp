@@ -2372,7 +2372,8 @@ bool LogicProgram::pushHead(HeadType ht, Potassco::AtomSpan head, Weight_t slack
         }
     }
     atomState_.clearRule(out.head());
-    return not sat || (ht == HeadType::choice && not out.head().empty());
+    // NOTE: A choice rule is redundant if all its heads were removed - even if they were removed because they are false.
+    return ht == HeadType::choice ? not out.head().empty() : not sat;
 }
 
 bool LogicProgram::simplifyRule(const Rule& r, Potassco::RuleBuilder& out, SRule& meta) {

@@ -1907,6 +1907,19 @@ TEST_CASE("Facade", "[facade]") {
         REQUIRE(libclasp.solve().sat());
         CHECK(libclasp.summary().numEnum == 2); // {x5}, {x2,x4}
     }
+    SECTION("testTransSccFalseChoice") {
+        config.solve.numModels = 0;
+        config.asp.erMode      = GENERATE(Asp::LogicProgram::mode_transform_scc, Asp::LogicProgram::mode_transform_integ);
+        auto& asp              = libclasp.startAsp(config, false);
+        lpAdd(asp, "x1.\n"
+                   ":- 3 {x2, not x3, x4, x1}.\n"
+                   "x5 :- 1 {x6, x4}.\n"
+                   "x6 :- x5.\n"
+                   "x2 | x5 | x6.\n"
+                   "{x4} :- 1 {x6, x4}.\n");
+        CHECK(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 1);
+    }
     SECTION("testIncrementalExternalIsNotEq") {
         config.solve.numModels = 0;
         auto iters             = GENERATE(0u, 5u);
