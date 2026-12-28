@@ -1943,6 +1943,36 @@ TEST_CASE("Facade", "[facade]") {
         REQUIRE(libclasp.solve().sat());
         CHECK(libclasp.summary().numEnum == 1); // {x1,x2}
     }
+    SECTION("testNoGammaSharedLiterals") {
+        config.solve.numModels = 0;
+        config.asp.noGamma     = 1;
+        config.satPre.type     = GENERATE(SatPreParams::sat_pre_no, SatPreParams::sat_pre_ve);
+        auto& asp              = libclasp.startAsp(config, false);
+        lpAdd(asp, "{x1} :- x2.\n"
+                   "x1 | x2 :- not x3.\n"
+                   "x2 :- not x1, x3.\n"
+                   "x3 :- not x2.\n"
+                   "{x4}.\n"
+                   "x2 :- x4.\n"
+                   "x2 :- x1.\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 4);
+    }
+    SECTION("testNoGammaSharedLiteralsInc") {
+        config.solve.numModels = 0;
+        config.asp.noGamma     = 1;
+        auto& asp              = libclasp.startAsp(config, true);
+        lpAdd(asp, "x1 :- not x2.\n"
+                   "#external x2.\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 1);
+        libclasp.update();
+        lpAdd(asp, "{x2} :- x3.\n"
+                   "x2 | x3 :- x1.\n"
+                   "x3 :- x2.\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 1); // {x1,x3}
+    }
     SECTION("testIncrementalExternalIsNotEq") {
         config.solve.numModels = 0;
         auto iters             = GENERATE(0u, 5u);

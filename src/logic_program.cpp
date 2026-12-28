@@ -1985,7 +1985,8 @@ bool LogicProgram::addConstraints() {
             ev.inc();
             gc.start().add(~disjunction->literal());
             for (auto a : disjunction->atoms()) { gc.add(getAtom(a)->literal()); }
-            if (not gc.end()) {
+            // The atoms can share a variable with each other or with the body of the disjunction.
+            if (not gc.end(ClauseCreator::clause_force_simplify)) {
                 return false;
             }
         }
