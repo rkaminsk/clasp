@@ -2856,6 +2856,52 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE(libclasp.solve().sat());
         REQUIRE(libclasp.summary().numEnum == 4);
     }
+    SECTION("testParallelErrorUndoesLevels") {
+        enum class Fail { propagate, propagate_and_undo, undo };
+        struct Prop : PostPropagator {
+            explicit Prop(int& o, Fail f) : open(&o), fail(f) {}
+            [[nodiscard]] uint32_t priority() const override { return priority_class_general; }
+            bool                   propagateFixpoint(Solver& s, PostPropagator*) override {
+                if (enabled && s.decisionLevel() > level) {
+                    level = s.decisionLevel();
+                    s.addUndoWatch(level, this);
+                    ++*open;
+                    if (level == 3 && fail != Fail::undo) {
+                        throw std::runtime_error("propagate");
+                    }
+                }
+                return true;
+            }
+            void undoLevel(Solver& s) override {
+                level = s.decisionLevel() - 1;
+                --*open;
+                if (enabled && fail != Fail::propagate) {
+                    throw std::runtime_error("undo");
+                }
+            }
+            int*     open;
+            Fail     fail;
+            uint32_t level{0};
+            bool     enabled{true};
+        };
+        auto fail              = GENERATE(Fail::propagate, Fail::propagate_and_undo, Fail::undo);
+        auto thread            = GENERATE(0u, 1u);
+        CAPTURE(fail, thread);
+        config.solve.numModels = 0;
+        config.solve.setSolvers(2);
+        lpAdd(libclasp.startAsp(config, true), "{a;b;c;d;e;f}.");
+        libclasp.prepare();
+        int   open = 0;
+        auto* prop = new Prop(open, fail);
+        libclasp.ctx.solver(thread)->addPost(prop);
+        // the other thread might be done before this one has to propagate or undo something
+        try {
+            std::ignore = libclasp.solve();
+        }
+        catch (const std::runtime_error&) {
+        }
+        REQUIRE(open == 0);
+    }
     SECTION("testInterruptAsyncHang") {
         config.solve.numModels = 0;
         lpAdd(libclasp.startAsp(config, true), "{x1;x2;x3;x4;x5;x6;x7;x8;x9;x10;x11;x12}.");
@@ -4233,6 +4279,28 @@ TEST_CASE("Clingo propagator plain", "[facade][propagator]") {
         fail = false;
         s.assume(p);
         REQUIRE_NOTHROW(s.propagate());
+    }
+    SECTION("exceptions in undo") {
+        test.addVars(3);
+        for (auto v : vars) { tp.addWatch(posLit(v)); }
+        tp.addPropagator(*ctx.master());
+        ctx.endInit();
+        Solver&          s = *ctx.master();
+        std::vector<int> changes;
+        prop.onUndo = [&](const auto&, Potassco::AbstractPropagator::ChangeList undo) {
+            changes.push_back(static_cast<int>(undo.size()));
+            throw std::runtime_error("some error from undo");
+        };
+        for (auto v : vars) { REQUIRE((s.assume(posLit(v)) && s.propagate())); }
+        // each error still removes a level
+        for (auto dl : {2u, 1u, 0u}) {
+            REQUIRE_THROWS_AS(s.undoUntil(0), std::runtime_error);
+            REQUIRE(s.decisionLevel() == dl);
+        }
+        REQUIRE(changes == std::vector{1, 1, 1});
+        prop.onUndo = nullptr;
+        for (auto v : vars) { REQUIRE((s.assume(posLit(v)) && s.propagate())); }
+        REQUIRE_NOTHROW(s.undoUntil(0));
     }
 }
 TEST_CASE("Clingo propagator with facade", "[facade][propagator]") {

@@ -1292,9 +1292,25 @@ void Solver::undoLevel(bool sp) {
     assert(decisionLevel() != 0 && levels_.back().trailPos != size32(assign_.trail) &&
            "Decision Level must not be empty");
     assign_.undoTrail(levels_.back().trailPos, sp);
-    if (levels_.back().undo) {
-        for (auto* c : *levels_.back().undo) { c->undoLevel(*this); }
-        undoFree(levels_.back().undo);
+    if (auto* undo = levels_.back().undo) {
+        auto it = undo->begin(), end = undo->end();
+        try {
+            while (it != end) { (*it++)->undoLevel(*this); }
+        }
+        catch (...) { // complete the undo operation - the level must not be undone twice
+            while (it != end) {
+                try {
+                    (*it++)->undoLevel(*this);
+                }
+                catch (...) { // NOLINT(bugprone-empty-catch)
+                    // only report the first error
+                }
+            }
+            undoFree(undo);
+            levels_.pop_back();
+            throw;
+        }
+        undoFree(undo);
     }
     levels_.pop_back();
 }

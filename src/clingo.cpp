@@ -30,6 +30,8 @@
 #include <potassco/enum.h>
 
 #include <algorithm>
+#include <exception>
+
 namespace Clasp {
 /////////////////////////////////////////////////////////////////////////////////////////
 // ClingoAssignment
@@ -195,20 +197,25 @@ auto ClingoPropagator::propagate(Solver& s, Literal p, uint32_t&) -> PropResult 
 }
 
 void ClingoPropagator::undoLevel(Solver& s) {
-    POTASSCO_CHECK_PRE(s.decisionLevel() == level_, "Invalid undo");
+    POTASSCO_CHECK_PRE(s.decisionLevel() == level_ && not undo_.empty(), "Invalid undo");
     uint32_t beg = undo_.back();
     undo_.pop_back();
-    CallAdaptor call(*this, s);
-    if (Potassco::test_bit(beg, check_bit) && call_->undoMode() == UndoMode::always) {
-        assert(beg >= prop_);
-        call.undo(Potassco::LitSpan{});
+    std::exception_ptr error;
+    try {
+        CallAdaptor call(*this, s);
+        if (Potassco::test_bit(beg, check_bit) && call_->undoMode() == UndoMode::always) {
+            assert(beg >= prop_);
+            call.undo(Potassco::LitSpan{});
+        }
+        if (prop_ > beg) {
+            Potassco::LitSpan change{trail_.data() + beg, prop_ - beg};
+            call.undo(change);
+        }
     }
-
-    if (prop_ > beg) {
-        Potassco::LitSpan change{trail_.data() + beg, prop_ - beg};
-        call.undo(change);
-        prop_ = beg;
+    catch (...) { // the level is gone in any case - keep the state consistent
+        error = std::current_exception();
     }
+    prop_ = std::min(prop_, beg);
 
     if (front_ != INT32_MAX) {
         front_ = -1;
@@ -231,6 +238,9 @@ void ClingoPropagator::undoLevel(Solver& s) {
     }
     else {
         level_ = 0;
+    }
+    if (error) {
+        std::rethrow_exception(error);
     }
 }
 

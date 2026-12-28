@@ -859,6 +859,17 @@ void ParallelHandler::detach(SharedContext& ctx, bool) {
     handleTerminateMessage();
     ctx.report("detach", solver_);
     if (solver_->sharedContext() == &ctx) {
+        // Notify constraints and propagators about undone levels - even if the solver is reset afterwards.
+        // NOTE: The search already failed, hence further errors are dropped. Each one still removes a level.
+        for (auto last = UINT32_MAX; error() && solver_->decisionLevel() < last;) {
+            last = solver_->decisionLevel();
+            try {
+                solver_->popRootLevel(solver_->rootLevel());
+                break;
+            }
+            catch (...) { // NOLINT(bugprone-empty-catch)
+            }
+        }
         clearDB(not error() ? solver_ : nullptr);
         ctx.report("detached db", solver_);
         ctx.detach(*solver_, error() != 0);
