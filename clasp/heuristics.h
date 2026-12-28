@@ -190,6 +190,7 @@ private:
     [[nodiscard]] auto getFront() const -> Var_t { return score_[0].next; }
 
     void addToList(Var_t v);
+    [[nodiscard]] bool isListed(Var_t v) const { return score_[v].inList() || score_[0].next == v; }
     void removeFromList(Var_t v);
     void moveToFront(Var_t v);
 

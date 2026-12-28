@@ -389,7 +389,7 @@ void ClaspVmtf::setConfig(const HeuParams& params) {
 void ClaspVmtf::startInit(const Solver& s) { score_.resize(s.numVars() + 1, VarInfo()); }
 
 void ClaspVmtf::addToList(Var_t v) {
-    assert(v && v < score_.size() && not score_[v].inList());
+    assert(v && v < score_.size() && not isListed(v));
     VarInfo& link   = score_[v];
     Var_t    tl     = score_[0].prev;
     link.next       = 0;
@@ -400,7 +400,7 @@ void ClaspVmtf::addToList(Var_t v) {
 }
 
 void ClaspVmtf::removeFromList(Var_t v) {
-    assert(v && v < score_.size() && score_[v].inList());
+    assert(v && v < score_.size() && isListed(v));
     VarInfo& link          = score_[v];
     score_[link.next].prev = link.prev;
     score_[link.prev].next = link.next;
@@ -429,7 +429,7 @@ void ClaspVmtf::endInit(Solver& s) {
         for (auto v : varRange) {
             if (s.value(v) == value_free) {
                 score_[v].activity(decay_);
-                if (not score_[v].inList()) {
+                if (not isListed(v)) {
                     addToList(v);
                 }
             }
@@ -445,7 +445,7 @@ void ClaspVmtf::endInit(Solver& s) {
         for (auto v : varRange) {
             if (s.value(v) == value_free) {
                 score_[v].activity(decay_);
-                if (not score_[v].inList()) {
+                if (not isListed(v)) {
                     score_[v].act   = momsScore(s, v);
                     score_[v].decay = momsStamp;
                     vars.push_back(v);
@@ -472,7 +472,7 @@ void ClaspVmtf::updateVar(const Solver& s, Var_t v, uint32_t n) {
     if (s.validVar(v)) {
         grow(score_, v + n);
         for (auto end = v + n; v != end; ++v) {
-            if (not score_[v].inList()) {
+            if (not isListed(v)) {
                 addToList(v);
             }
             else {
@@ -485,16 +485,17 @@ void ClaspVmtf::updateVar(const Solver& s, Var_t v, uint32_t n) {
             n = sz - v;
         }
         for (uint32_t x = v + n; x-- != v;) {
-            if (score_[x].inList()) {
+            if (isListed(x)) {
                 removeFromList(x);
             }
         }
+        front_ = getFront();
     }
 }
 
 void ClaspVmtf::simplify(const Solver&, LitView facts) {
     for (auto lit : facts) {
-        if (score_[lit.var()].inList()) {
+        if (isListed(lit.var())) {
             removeFromList(lit.var());
         }
     }
@@ -533,7 +534,7 @@ void ClaspVmtf::newConstraint(const Solver& s, LitView lits, ConstraintType t) {
             }
         }
         for (auto v : mtf_) {
-            if (score_[v].inList()) {
+            if (isListed(v)) {
                 moveToFront(v);
             }
         }
