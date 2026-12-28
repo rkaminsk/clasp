@@ -1171,6 +1171,7 @@ bool UncoreMinimize::relax(Solver& s, bool reset) {
     if (next_ && not reset) {
         // commit cores of last model
         if (todo_.shrink()) {
+            popPath(s, 0); // s might still be on its backtrack level
             resetTrim(s);
         }
         addNext(s, false);
