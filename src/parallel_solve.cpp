@@ -217,6 +217,7 @@ struct ParallelSolve::SharedData {
     std::atomic<uint64_t> initVec{0};     // vector of initial gp - represented as bitset
     GeneratorPtr          generator;      // optional data for model generation
     Timer<RealTime>       syncT;          // thread sync time
+    std::atomic<double>   termT{0.0};     // time of last terminate message (can be set from outside)
     mutex                 modelM;         // model-mutex
     mutex                 workM;          // work-mutex
     ConditionVar          workCond;       // work-condition
@@ -244,7 +245,11 @@ bool ParallelSolve::SharedData::postMessage(Message m, bool notifyWaiting) {
         if (notifyWaiting) {
             notifyWaitingThreads();
         }
-        if ((static_cast<uint32_t>(m) & (terminate_flag | sync_flag)) != 0) {
+        if (Potassco::test_any(static_cast<uint32_t>(m), terminate_flag)) {
+            // NOTE: The message might come from outside while threads are using syncT.
+            termT = RealTime::getTime();
+        }
+        else if (Potassco::test_any(static_cast<uint32_t>(m), sync_flag)) {
             syncT.reset();
             syncT.start();
         }
@@ -401,8 +406,9 @@ void ParallelSolve::joinThreads() {
     thread_[master_id]->handleTerminateMessage();
     shared_->ctx->setWinner(winner);
     shared_->nextId = 1;
-    shared_->syncT.stop();
-    shared_->reportCompleted(*shared_->ctx->master(), MessageEvent::term, shared_->syncT.total());
+    double termT = shared_->termT;
+    shared_->reportCompleted(*shared_->ctx->master(), MessageEvent::term,
+                             termT != 0.0 ? RealTime::diffTime(termT) : 0.0);
 }
 
 void ParallelSolve::doStart(SharedContext& ctx, LitView assume) {
@@ -736,7 +742,10 @@ bool ParallelSolve::commitModel(Solver& s) {
 
 auto ParallelSolve::hasErrors() const -> uint64_t { return shared_->errorSet != 0u; }
 bool ParallelSolve::interrupted() const { return shared_->interrupt(); }
-void ParallelSolve::resetSolve() { shared_->control = 0; }
+void ParallelSolve::resetSolve() {
+    shared_->control = 0;
+    shared_->termT   = 0.0;
+}
 void ParallelSolve::enableInterrupts() {}
 // updates s with new messages and uses s to create a new guiding path
 // if necessary and possible

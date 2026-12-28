@@ -475,7 +475,8 @@ void SolveAlgorithm::doStop() {}
 /////////////////////////////////////////////////////////////////////////////////////////
 namespace {
 struct InterruptHandler final : MessageHandler {
-    InterruptHandler(Solver* s, volatile int* t) : solver(s), term(t) {
+    using TermFlag = mt::ThreadSafe<int>;
+    InterruptHandler(Solver* s, const TermFlag* t) : solver(s), term(t) {
         if (s && t) {
             s->addPost(this);
         }
@@ -486,28 +487,28 @@ struct InterruptHandler final : MessageHandler {
             solver = nullptr;
         }
     }
-    bool          handleMessages() override { return !*term || (solver->setStopConflict(), false); }
+    bool          handleMessages() override { return term->load() == 0 || (solver->setStopConflict(), false); }
     bool          propagateFixpoint(Solver&, PostPropagator*) override { return InterruptHandler::handleMessages(); }
-    Solver*       solver;
-    volatile int* term;
+    Solver*         solver;
+    const TermFlag* term;
 };
 } // namespace
 SequentialSolve::SequentialSolve(const SolveLimits& limit) : SolveAlgorithm(limit), solve_(nullptr), term_(-1) {}
 void SequentialSolve::resetSolve() {
     if (term_ > 0) {
-        term_ = 0;
+        term_.store(0);
     }
 }
 bool SequentialSolve::doInterrupt() {
     if (term_ >= 0) {
-        term_ |= 1;
+        term_.store(1);
         return true;
     }
     return false;
 }
 void SequentialSolve::enableInterrupts() {
     if (term_ < 0) {
-        term_ = 0;
+        term_.store(0);
     }
 }
 bool SequentialSolve::interrupted() const { return term_ > 0; }

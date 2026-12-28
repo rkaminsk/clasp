@@ -39,6 +39,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
+#include <chrono>
 #include <csignal>
 
 namespace Clasp::Test {
@@ -2803,6 +2804,58 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         REQUIRE(log.ends_with("FI+"));
     }
 
+    SECTION("testAsyncErrorAfterInterrupt") {
+        config.solve.numModels = 0;
+        lpAdd(libclasp.startAsp(config, true), "{a}.");
+        libclasp.prepare();
+        struct Handler : EventHandler {
+            // Waits until x is set but gives up eventually to guarantee termination.
+            static bool waitFor(const std::atomic<bool>& x) {
+                for (auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                     not x && std::chrono::steady_clock::now() < end;) {
+                    std::this_thread::yield();
+                }
+                return x;
+            }
+            bool onModel(const Solver&, const Model&) override {
+                model = true;
+                waitFor(go);
+                throw std::runtime_error("model");
+            }
+            std::atomic<bool> model{false};
+            std::atomic<bool> go{false};
+        } eh;
+        auto it = libclasp.solve(SolveMode::async, {}, &eh);
+        REQUIRE(Handler::waitFor(eh.model));
+        REQUIRE(it.interrupt());
+        eh.go = true;
+        it.wait();
+        REQUIRE(it.error());
+        REQUIRE_THROWS_AS(it.get(), std::runtime_error);
+        REQUIRE_FALSE(libclasp.solving());
+    }
+    SECTION("testErrorOnHandleDestruction") {
+        config.solve.numModels = 0;
+        lpAdd(libclasp.startAsp(config, true), "{a;b}.");
+        libclasp.prepare();
+        struct Handler : EventHandler {
+            void onEvent(const Event& ev) override {
+                if (event_cast<ClaspFacade::StepReady>(ev)) {
+                    ++called;
+                    throw std::runtime_error("ready");
+                }
+            }
+            int called{0};
+        } eh;
+        {
+            auto h = libclasp.solve(SolveMode::yield, {}, &eh);
+            REQUIRE(h.next());
+        }
+        REQUIRE(eh.called == 1);
+        REQUIRE_FALSE(libclasp.solving());
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 4);
+    }
     SECTION("testInterruptAsyncHang") {
         config.solve.numModels = 0;
         lpAdd(libclasp.startAsp(config, true), "{x1;x2;x3;x4;x5;x6;x7;x8;x9;x10;x11;x12}.");

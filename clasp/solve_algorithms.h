@@ -288,7 +288,7 @@ protected:
 private:
     using SolvePtr = std::unique_ptr<BasicSolve>;
     SolvePtr     solve_;
-    volatile int term_;
+    mt::ThreadSafe<int> term_; // -1: interrupts disabled, 0: not interrupted, 1: interrupted
 };
 
 //! Options for controlling solving.

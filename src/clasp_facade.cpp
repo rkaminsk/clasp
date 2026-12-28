@@ -136,13 +136,16 @@ struct ClaspFacade::SolveStrategy {
     static auto        create(SolveMode m, ClaspFacade& f, SolveAlgorithm& algo) -> SolveStrategy*;
     void               start(EventHandler* h, LitView a);
     [[nodiscard]] bool running() const noexcept { return (state_ & (state_done - 1u)) != 0u; }
-    [[nodiscard]] bool error() const noexcept { return signal_ == sig_error; }
+    [[nodiscard]] bool error() const noexcept { return failed_ != 0u; }
     [[nodiscard]] bool ready() const noexcept { return state_ != state_run; }
     [[nodiscard]] int  signal() const noexcept { return signal_; }
     bool               interrupt(int sig) {
-        bool stopped = running() && signal_.set_if_unset(std::abs(sig)) && algo_->interrupt();
+        bool stopped = running() && signal_.set_if_unset(std::abs(sig));
         if (stopped) {
-            facade_->step_.killTime = RealTime::getTime();
+            killTime_.store(RealTime::getTime()); // passed on once the algorithm has stopped
+            if (stopped = algo_->interrupt(); not stopped) {
+                killTime_.store(0.0);
+            }
         }
         if (sig == sig_cancel) {
             wait(-1.0);
@@ -181,7 +184,12 @@ struct ClaspFacade::SolveStrategy {
     bool next() { return running() && (state_ != state_model || (resume(), true)) && model() != nullptr; }
     void release() {
         if (auto n = rc_.release_fetch(); n == 1u) {
-            interrupt(sig_cancel);
+            try {
+                interrupt(sig_cancel);
+            }
+            catch (...) { // NOLINT(bugprone-empty-catch)
+                // The last handle is destroyed: there is no one left to report the error to.
+            }
         }
         else if (n == 0) {
             delete this;
@@ -201,6 +209,7 @@ protected:
 
 private:
     void detachAlgo(bool more);
+    void setError(const std::exception_ptr& error);
     struct Detacher {
         explicit Detacher(SolveStrategy* s) : self(s) {}
         ~Detacher() noexcept(false) { run(); }
@@ -233,12 +242,15 @@ private:
         uint32_t cmp = state_model;
         return state_.compare_exchange_strong(cmp, state_run);
     }
-    using SafeIntType = mt::ThreadSafe<uint32_t>;
+    using SafeIntType  = mt::ThreadSafe<uint32_t>;
+    using SafeTimeType = mt::ThreadSafe<double>;
     std::string   error_;
     EventHandler* handler_{nullptr};
     SigAtomic     signal_;
     RefCount      rc_{1}; // Facade + #Handle objects
     SafeIntType   state_;
+    SafeIntType   failed_;   // set if operation failed - independent of any signal
+    SafeTimeType  killTime_; // time of first successful interrupt
     Result        result_{};
     SolveMode     mode_{};
     uint32_t      aTop_{};
@@ -257,7 +269,13 @@ void ClaspFacade::SolveStrategy::start(EventHandler* h, LitView a) {
     }
     handler_ = h;
     std::memset(&result_, 0, sizeof(SolveResult));
-    doStart();
+    try {
+        doStart();
+    }
+    catch (...) { // either stopped with error or not even started
+        f.assume_.resize(aTop_);
+        throw;
+    }
     assert(running() || ready());
 }
 void ClaspFacade::SolveStrategy::startAlgo(SolveMode m) {
@@ -310,6 +328,7 @@ void ClaspFacade::SolveStrategy::detachAlgo(bool more) {
                     [[fallthrough]];
                 case 1:
                     ++state;
+                    facade_->step_.killTime = killTime_;
                     facade_->stopStep(signal_, not more);
                     [[fallthrough]];
                 case 2:
@@ -322,6 +341,9 @@ void ClaspFacade::SolveStrategy::detachAlgo(bool more) {
                     ++state;
                     result_ = facade_->result();
                     facade_->assume_.resize(aTop_);
+                    if (error) {
+                        setError(error); // must be visible once we are done
+                    }
                     doNotify(event_detach);
                     [[fallthrough]];
                 default: state = UINT32_MAX; break;
@@ -333,12 +355,15 @@ void ClaspFacade::SolveStrategy::detachAlgo(bool more) {
             }
         }
     }
-    if (error) {
-        signal_.set_if_unset(sig_error);
-        if (not Potassco::test(mode_, SolveMode::async)) {
-            error_ = "Operation failed: exception thrown";
-            std::rethrow_exception(error);
-        }
+    if (error && not Potassco::test(mode_, SolveMode::async)) {
+        std::rethrow_exception(error);
+    }
+}
+void ClaspFacade::SolveStrategy::setError(const std::exception_ptr& error) {
+    if (not Potassco::test(mode_, SolveMode::async)) {
+        error_ = "Operation failed: exception thrown";
+    }
+    else {
         try {
             std::rethrow_exception(error);
         }
@@ -349,6 +374,8 @@ void ClaspFacade::SolveStrategy::detachAlgo(bool more) {
             error_ = "unknown error";
         }
     }
+    failed_.store(1u);
+    signal_.set_if_unset(sig_error);
 }
 
 #if CLASP_HAS_THREADS
@@ -1245,7 +1272,15 @@ auto ClaspFacade::solve(SolveMode p, LitView a, EventHandler* eh) -> SolveHandle
         stats_->freeze();
     }
     solve_->active = SolveStrategy::create(p, *this, *solve_->algo.get());
-    solve_->active->start(eh, a);
+    try {
+        solve_->active->start(eh, a);
+    }
+    catch (...) {
+        if (not solve_->solved) { // not even started
+            std::exchange(solve_->active, nullptr)->release();
+        }
+        throw;
+    }
     return SolveHandle(solve_->active);
 }
 auto ClaspFacade::solve(LitView a, EventHandler* handler) -> Result { return solve(SolveMode::def, a, handler).get(); }
