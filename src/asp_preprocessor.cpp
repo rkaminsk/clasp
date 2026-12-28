@@ -210,7 +210,7 @@ auto Preprocessor::simplifyClassifiedProgram(bool more) -> Val_t {
             }
         }
     }
-    if (prg_->hasConflict() || not prg_->propagate()) {
+    if (res == value_false || prg_->hasConflict() || not prg_->propagate()) {
         return value_false;
     }
     PrgEdge noSup = PrgEdge::noEdge();

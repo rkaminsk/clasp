@@ -1904,6 +1904,19 @@ TEST_CASE("Facade", "[facade]") {
         REQUIRE(libclasp.solve().sat());
         CHECK(libclasp.summary().numEnum == 3);
     }
+    SECTION("testIncConflictInSimplifyIsNotLost") {
+        config.solve.numModels = 0;
+        auto iters             = GENERATE(0u, 1u, 5u);
+        CAPTURE(iters);
+        config.asp.iterations(iters);
+        auto& asp = libclasp.startAsp(config, true);
+        lpAdd(asp, "#external x_1. [free]\n");
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.update());
+        lpAdd(asp, ":- not x_2, not x_3.\n"
+                   "{x_1} :- not x_1.\n");
+        CHECK(libclasp.solve().unsat());
+    }
 }
 
 TEST_CASE("Regressions", "[facade][regression]") {
