@@ -732,6 +732,7 @@ bool ParallelSolve::commitUnsat(Solver& s) {
     }
     auto        fullPath = not thread_[s.id()]->disjointPath();
     unique_lock lock(shared_->modelM);
+    auto        defer = thread_[s.id()]->deferMessages();
     if (not enumerator().commitUnsat(s)) {
         if (fullPath) {
             terminate(s, true);
@@ -754,6 +755,7 @@ bool ParallelSolve::commitModel(Solver& s) {
     bool stop = false;
     {
         lock_guard lock(shared_->modelM);
+        auto       defer = thread_[s.id()]->deferMessages();
         // first check if the model is still valid once all
         // information is integrated into the solver
         if (thread_[s.id()]->isModelLocked(s) && (stop = shared_->terminate()) == false &&
@@ -866,7 +868,8 @@ ParallelHandler::ParallelHandler(ParallelSolve& ctrl, Solver& s)
     , win_(0)
     , up_(0)
     , act_(0)
-    , lbd_(0) {
+    , lbd_(0)
+    , defer_(0) {
     this->next = this;
 }
 
@@ -1027,6 +1030,9 @@ bool ParallelHandler::simplify(Solver& s, bool shuffle) {
 void ParallelHandler::reset() { up_ = 1; }
 
 bool ParallelHandler::propagateFixpoint(Solver& s, PostPropagator* ctx) {
+    if (defer_) {
+        return true;
+    }
     // Check for messages and integrate any new information from
     // models/lemma exchange but only if path is set up.
     // Skip updates if called from other post propagator so that we do not
@@ -1059,7 +1065,7 @@ bool ParallelHandler::propagateFixpoint(Solver& s, PostPropagator* ctx) {
     }
     return ctrl_->handleMessages(s);
 }
-bool ParallelHandler::handleMessages() { return ctrl_->handleMessages(solver()); }
+bool ParallelHandler::handleMessages() { return defer_ || ctrl_->handleMessages(solver()); }
 
 // checks whether s still has a model once all
 // information from previously found models were integrated

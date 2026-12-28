@@ -219,6 +219,19 @@ public:
      */
     explicit ParallelHandler(ParallelSolve& ctrl, Solver& s);
     ~ParallelHandler() override;
+    //! Defers handling of messages in the current scope.
+    /*!
+     * \note Handling a message might block until all threads have reacted to it. Hence, messages must not be handled
+     *       while holding a lock that other threads might be waiting for.
+     */
+    struct [[nodiscard]] DeferScope {
+        explicit DeferScope(ParallelHandler& h) : self(h) { self.defer_ = 1; }
+        ~DeferScope() { self.defer_ = 0; }
+        DeferScope(const DeferScope&)            = delete;
+        DeferScope& operator=(const DeferScope&) = delete;
+        ParallelHandler& self;
+    };
+    auto deferMessages() -> DeferScope { return DeferScope{*this}; }
     //! Attaches the object's solver to ctx and adds this object as a post propagator.
     bool attach(SharedContext& ctx);
     //! Removes this object from the list of post propagators of its solver and detaches the solver from ctx.
@@ -319,6 +332,7 @@ private:
     uint32_t       up_    : 1;  // 1 if next propagate should check for new lemmas/models
     uint32_t       act_   : 1;  // 1 if gp is active
     uint32_t       lbd_   : 1;  // 1 if integrate should compute lbds
+    uint32_t       defer_ : 1;  // 1 if messages must currently not be handled
 };
 //! A class that uses a global list to exchange nogoods between threads.
 class GlobalDistribution final : public Distributor {
