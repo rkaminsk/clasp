@@ -1881,6 +1881,32 @@ TEST_CASE("Facade", "[facade]") {
         );
         REQUIRE(libclasp.solve().unsat());
     }
+    SECTION("testTransIntegrityKeepsLoops") {
+        config.solve.numModels = 0;
+        config.asp.iterations(GENERATE(0u, 5u));
+        config.asp.erMode = Asp::LogicProgram::mode_transform_dynamic;
+        auto& asp         = libclasp.startAsp(config, false);
+        lpAdd(asp, "{x1}.\n"
+                   "x2 :- x1.\n"
+                   "x2 :- x3.\n"
+                   "x3 :- x2.\n"
+                   "x4 | x5.\n"
+                   ":- 3 {x1, x2, not x2, x3, not x4, x5}.\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 1); // {x4}
+    }
+    SECTION("testTransIntegrityKeepsLoops2") {
+        config.solve.numModels = 0;
+        config.asp.erMode      = GENERATE(Asp::LogicProgram::mode_transform_integ, Asp::LogicProgram::mode_transform_dynamic);
+        auto& asp              = libclasp.startAsp(config, false);
+        lpAdd(asp, "x1 | x2 | x3 | x4 :- not x5.\n"
+                   "x4 :- x2.\n"
+                   ":- 3 {not x2, x3, x1, not x4, x4, x2}.\n"
+                   "x2 :- x4.\n"
+                   "{x5}.\n");
+        REQUIRE(libclasp.solve().sat());
+        CHECK(libclasp.summary().numEnum == 2); // {x5}, {x2,x4}
+    }
     SECTION("testIncrementalExternalIsNotEq") {
         config.solve.numModels = 0;
         auto iters             = GENERATE(0u, 5u);

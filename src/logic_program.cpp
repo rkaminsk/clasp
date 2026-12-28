@@ -1495,6 +1495,8 @@ void LogicProgram::transformIntegrity(uint32_t nAtoms, uint32_t maxAux) {
             }
             temp.clear();
         }
+        // The translation marks bodies as seen but SCC checking, which is still to come, only visits unseen bodies.
+        for (auto* b : bodies_) { b->setSeen(false); }
         // create vars for new atoms/bodies
         for (auto* a : atoms(aux)) {
             for (auto s : a->supports()) {
