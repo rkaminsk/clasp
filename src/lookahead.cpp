@@ -109,6 +109,12 @@ void Lookahead::destroy(Solver* s, bool detach) {
 
 auto Lookahead::priority() const -> uint32_t { return prio; }
 
+void Lookahead::removeVars(Solver&, Var_t) {
+    // Removing vars may shrink the top-level assignment. Its size then no longer tells whether lookahead has to be
+    // redone (and could even match the number of assigned vars on a higher decision level).
+    top_ = UINT32_MAX;
+}
+
 void Lookahead::clear() {
     score.clearDeps();
     while (not saved_.empty()) {

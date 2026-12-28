@@ -195,6 +195,8 @@ public:
     //! Returns PostPropagator::priority_reserved_look.
     [[nodiscard]] auto priority() const -> uint32_t override;
     void               destroy(Solver* s, bool detach) override;
+    //! Forgets the size of the top-level, which no longer identifies the top-level assignment.
+    void               removeVars(Solver& s, Var_t first) override;
     ScoreLook          score; //!< State of last lookahead operation.
     //! Returns "best" literal w.r.t scoring of last lookahead or lit_true() if no such literal exists.
     auto               heuristic(Solver& s) -> Literal;

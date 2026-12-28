@@ -443,6 +443,7 @@ auto Solver::popVars(uint32_t num, bool popLearnt, ConstraintVec* popAux) -> Lit
             lastSimp_ = nSimps;
         }
     }
+    for (auto* p = *post_.head(); p; p = p->next) { p->removeVars(*this, pop.var()); }
     if (auto n = num * 2; n) {
         truncateVec(watches_, watches_.size() - n);
     }

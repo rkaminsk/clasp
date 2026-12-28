@@ -4469,6 +4469,40 @@ TEST_CASE("Clingo propagator with facade", "[facade][propagator]") {
             REQUIRE(nv == libclasp.ctx.master()->numVars());
         }
     }
+    SECTION("test constraints over removed variables") {
+        auto done    = false;
+        prop.onInit  = [&](const auto&, TestPropagator::Init& init) {
+            init.setCheckMode(Potassco::PropagatorCheckMode::total);
+            done = false;
+        };
+        prop.onCheck = [&](const auto&, PropagatorControl& ctl) {
+            if (not std::exchange(done, true)) {
+                Potassco::WeightLit wl[] = {{encodeLit(posLit(1)), 1}};
+                std::ignore = ctl.addWeightConstraint(ctl.addVariable(), wl, 1, 0);
+            }
+        };
+        config.solve.numModels = 0;
+        auto& asp              = libclasp.startAsp(config, true);
+        libclasp.registerPropagator(prop, false);
+        lpAdd(asp, "{x1;x2}.\n"
+                   ":- not x1, not x2.\n");
+        libclasp.prepare();
+        REQUIRE(libclasp.solve().sat());
+        REQUIRE(libclasp.summary().numEnum == 3);
+        // makes x1 true by a conflict during search
+        libclasp.update();
+        lpAdd(asp, "{x3}.\n"
+                   ":- x2, x3.\n"
+                   ":- x2, not x3.\n");
+        for (auto i : irange(2u)) {
+            libclasp.prepare();
+            REQUIRE(libclasp.solve().sat());
+            REQUIRE(libclasp.summary().numEnum == 2);
+            if (i == 0) {
+                libclasp.update();
+            }
+        }
+    }
     SECTION("test eliminated variables do not count as unassigned") {
         uint32_t checks       = 0;
         prop.onInit           = [&](const auto&, TestPropagator::Init& init) {

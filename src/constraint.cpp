@@ -49,6 +49,7 @@ PostPropagator::PostPropagator() : next(nullptr) {}
 PostPropagator::~PostPropagator() = default;
 bool PostPropagator::init(Solver&) { return true; }
 void PostPropagator::reset() {}
+void PostPropagator::removeVars(Solver&, Var_t) {}
 bool PostPropagator::isModel(Solver& s) { return valid(s); }
 void PostPropagator::reason(Solver&, Literal, LitVec&) {}
 auto PostPropagator::propagate(Solver&, Literal, uint32_t&) -> PropResult { return PropResult(true, false); }

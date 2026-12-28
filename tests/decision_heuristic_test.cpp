@@ -166,6 +166,30 @@ TEST_CASE("Lookahead", "[heuristic][pp]") {
             REQUIRE((not unit->select(s) && s.hasConflict()));
             REQUIRE(s.search(0, 0) == value_false);
         }
+        SECTION("aux vars removed from top-level") {
+            ctx.addBinary(~a, b);
+            SECTION("same size on higher level") {
+                s.addPost(new Lookahead(VarType::atom));
+                ctx.endInit();
+                auto aux = s.pushAuxVar();
+                REQUIRE((s.force(posLit(aux)) && s.propagate()));
+                s.popAuxVar();
+                REQUIRE((s.assume(e) && s.propagate()));
+                REQUIRE((unit->select(s) && s.propagate()));
+                REQUIRE(s.decisionLevel() == 2);
+            }
+            SECTION("same size on top-level") {
+                ctx.addTernary(~e, ~a, c);
+                ctx.addTernary(~e, ~a, ~c);
+                s.addPost(new Lookahead(VarType::atom));
+                ctx.endInit();
+                auto aux = s.pushAuxVar();
+                REQUIRE((s.force(posLit(aux)) && s.propagate()));
+                s.popAuxVar();
+                REQUIRE((s.force(e) && s.propagate()));
+                REQUIRE(s.isFalse(a));
+            }
+        }
     }
     SECTION("test strange seq") {
         Lookahead::Params p(VarType::body);

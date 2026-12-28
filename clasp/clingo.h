@@ -170,6 +170,7 @@ public:
     void reason(Solver&, Literal, LitVec&) override;
     void undoLevel(Solver& s) override;
     bool simplify(Solver& s, bool reinit) override;
+    void removeVars(Solver& s, Var_t first) override;
     void destroy(Solver* s, bool detach) override;
 
     [[nodiscard]] bool matches(ClingoPropagatorInit*) const;

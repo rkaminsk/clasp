@@ -342,6 +342,14 @@ public:
      */
     virtual bool isModel(Solver& s);
 
+    //! Called before the variables >= first are removed from s.
+    /*!
+     * Shall drop all references to the given variables, e.g., constraints over them.
+     * \pre None of the variables is assigned and their watch lists still exist.
+     * \note The default implementation is a noop.
+     */
+    virtual void removeVars(Solver& s, Var_t first);
+
 protected:
     //! Calls reset on post-propagators following this.
     void cancelPropagation();

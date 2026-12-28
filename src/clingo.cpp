@@ -418,7 +418,11 @@ void ClingoPropagator::reason(Solver&, Literal p, LitVec& r) {
 }
 
 bool ClingoPropagator::simplify(Solver& s, bool) {
-    if (not s.validVar(aux_.var())) {
+    simplifyDB(s, db_, false);
+    return false;
+}
+void ClingoPropagator::removeVars(Solver& s, Var_t first) {
+    if (aux_.var() >= first) {
         aux_ = lit_true;
         erase_if(db_, [&](Constraint* con) {
             Var_t mx = 0;
@@ -432,7 +436,7 @@ bool ClingoPropagator::simplify(Solver& s, bool) {
             else {
                 mx = static_cast<WeightConstraint*>(con)->maxVar();
             }
-            if (not s.validVar(mx)) {
+            if (mx >= first) {
                 con->destroy(&s, true);
                 return true;
             }
@@ -442,10 +446,21 @@ bool ClingoPropagator::simplify(Solver& s, bool) {
             return false;
         });
     }
-    simplifyDB(s, db_, false);
-    return false;
+    if (undo_.empty()) { // only top-level literals left; literals above were already removed on undo
+        uint32_t pos = 0, numProp = 0;
+        for (auto i : irange(trail_)) {
+            if (decodeLit(trail_[i]).var() < first) {
+                numProp       += i < prop_;
+                trail_[pos++]  = trail_[i];
+            }
+        }
+        truncateVec(trail_, pos);
+        prop_ = numProp;
+    }
+    if (front_ != INT32_MAX) {
+        front_ = -1;
+    }
 }
-
 bool ClingoPropagator::isModel(Solver& s) {
     POTASSCO_CHECK_PRE(prop_ == size32(trail_), "Assignment not propagated");
     if (Potassco::test(call_->checkMode(), CheckMode::total)) {
