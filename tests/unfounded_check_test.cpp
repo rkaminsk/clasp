@@ -535,6 +535,21 @@ TEST_CASE("Unfounded set checking", "[asp][propagator]") {
         REQUIRE(((hasP ^ hasQ) == true && hasT));
     }
 
+    SECTION("testLargeLoopNogood") {
+        // the reason consists of many literals from few levels and is replaced by a decision sequence
+        std::string prg = "{x1;x151;x152}.\nx2 :- x3, not x151.\nx3 :- x2, not x152.\n";
+        for (int i = 4; i <= 150; ++i) {
+            auto x = "x" + std::to_string(i);
+            prg.append("{").append(x).append("}.\n:- x1, ").append(x).append(".\nx2 :- ").append(x).append(".\n");
+        }
+        lpAdd(lp.start(ctx), prg.c_str());
+        REQUIRE(lp.endProgram());
+        REQUIRE(lp.stats.sccs == 1);
+        test.attach();
+        REQUIRE((solver.assume(lp.getLiteral(1)) && solver.propagate()));
+        REQUIRE((solver.isFalse(lp.getLiteral(2)) && solver.isFalse(lp.getLiteral(3))));
+        REQUIRE(solver.decisionLevel() == 1);
+    }
     SECTION("testCardNoSimp") {
         lpAdd(lp.start(ctx), "b :- 2 {a, c, d, not a}.\n"
                              "a :-b.\n"

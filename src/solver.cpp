@@ -1854,6 +1854,23 @@ auto Solver::finalizeConflictClause(LitVec& cc, ConstraintInfo& info, uint32_t c
                     maxVar = x.var();
                 }
             }
+            // add literals that are neither decisions nor implied, e.g. decisions flipped by backtrack()
+            if (assertLevel) {
+                // NOTE: Loop nogoods are finalized on the level of their literals, where the trail has no next level.
+                auto end = assertLevel < decisionLevel() ? levelStart(assertLevel + 1) : size32(assign_.trail);
+                for (auto pos : irange(levelStart(1), end)) {
+                    Literal x = ~assign_.trail[pos];
+                    if (reason(~x).isNull() && ~x != decision(level(x.var()))) {
+                        cc.push_back(x);
+                        if (x == tagLit) {
+                            tagged = true;
+                        }
+                        if (x.var() > maxVar) {
+                            maxVar = x.var();
+                        }
+                    }
+                }
+            }
         }
         else {
             // replace cc with all uip clause

@@ -3263,5 +3263,36 @@ TEST_CASE("Solver replaces conflict clauses", "[core]") {
         REQUIRE((s.assume(c) && s.propagate()));
         REQUIRE((s.isFalse(d) || not s.assume(d) || not s.propagate()));
     }
+    SECTION("decision sequence contains flipped decisions") {
+        ctx.addBinary(~a, c);
+        ClauseCreator cc(&s);
+        REQUIRE(cc.start().add(~d).add(b).add(~c).add(e).end());
+        REQUIRE(cc.start().add(~d).add(b).add(~c).add(~e).end());
+        REQUIRE(ctx.endInit());
+        REQUIRE((s.assume(a) && s.propagate()));
+        REQUIRE((s.assume(b) && s.propagate()));
+        REQUIRE((s.backtrack() && s.propagate()));
+        REQUIRE((s.decisionLevel() == 1 && s.isFalse(b)));
+        REQUIRE_FALSE((s.assume(d) && s.propagate()));
+        // the conflict clause {~d, b, ~c} is replaced by {~d, b, ~a}
+        REQUIRE((s.resolveConflict() && s.isFalse(d)));
+        s.undoUntil(0, Solver::undo_pop_bt_level);
+        REQUIRE(s.decisionLevel() == 0);
+        REQUIRE((s.assume(a) && s.propagate()));
+        REQUIRE(s.value(d.var()) == value_free);
+    }
+    SECTION("decision sequence on current level") {
+        // loop nogoods are finalized on the level of their literals
+        ctx.addBinary(~a, c);
+        REQUIRE(ctx.endInit());
+        REQUIRE((s.assume(a) && s.propagate()));
+        REQUIRE((s.assume(b) && s.propagate()));
+        REQUIRE((s.backtrack() && s.propagate()));
+        REQUIRE((s.decisionLevel() == 1 && s.isFalse(b)));
+        LitVec         cc{e, b, ~c};
+        ConstraintInfo info(ConstraintType::loop);
+        REQUIRE(s.finalizeConflictClause(cc, info, SolverStrategies::cc_rep_decision) == 1);
+        REQUIRE(cc == LitVec{e, ~a, b});
+    }
 }
 } // namespace Clasp::Test
