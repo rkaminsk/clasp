@@ -622,6 +622,11 @@ bool SequentialSolve::doSolve(SharedContext& ctx, LitView assume) {
         }
         if (res != value_false) {
             more = res == value_free || moreModels(s);
+            if (not more) {
+                // NOTE: The search stopped at its last model and is thus complete. The enumerator has to know this to
+                //       finalize the model, e.g. to mark it as optimal.
+                enumerator().commitComplete();
+            }
             break;
         }
         if (interrupted()) {

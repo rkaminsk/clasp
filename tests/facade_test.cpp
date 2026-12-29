@@ -692,6 +692,32 @@ TEST_CASE("Facade", "[facade]") {
         }
     }
 
+    SECTION("testStopAtLastModelProvesOptimum") {
+        // the single model is found on level 0: once the search stops there, no model is left and the optimum is proven
+        struct Stop : EventHandler {
+            bool onModel(const Solver&, const Model&) override { return ++models != 1; }
+            int  models{0};
+        } stop;
+        // NOTE: With bb and enum_opt, the tentative bound is an assumption and the model is not found on level 0.
+        auto [type, mode] = GENERATE(std::pair{OptParams::type_bb, MinimizeMode::optimize},
+                                     std::pair{OptParams::type_usc, MinimizeMode::optimize},
+                                     std::pair{OptParams::type_usc, MinimizeMode::enum_opt});
+        CAPTURE(type, mode);
+        config.solve.numModels       = 0;
+        config.solve.optMode         = mode;
+        config.addSolver(0).opt.type = type;
+        lpAdd(libclasp.startAsp(config, false), "x1. {x2}. :- not x2.\n"
+                                                "#minimize{x1, x2}.\n");
+        libclasp.prepare();
+        auto res = libclasp.solve(&stop);
+        REQUIRE(stop.models == 1);
+        REQUIRE(res.sat());
+        REQUIRE(res.exhausted());
+        REQUIRE(libclasp.summary().optimum());
+        REQUIRE(libclasp.summary().model()->opt == 1);
+        REQUIRE(libclasp.summary().optimal() == 1);
+    }
+
     SECTION("testProjectCautious") {
         int testId = 0;
         SECTION("show-def") { testId = 1; }
