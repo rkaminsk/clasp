@@ -986,6 +986,28 @@ TEST_CASE("Model-guided minimize", "[constraint][asp]") {
         ctx.addUnary(b);
         REQUIRE(test.buildAndAttach(mb, MinimizeMode::optimize, Potassco::toSpan(bound)) == 0);
     }
+    SECTION("testStopConflictAboveRootLevel") {
+        auto step = posLit(ctx.addVar(VarType::atom));
+        ctx.startAddConstraints();
+        data   = mb.add(2, WeightLiteral{a, 1}).add(1, WeightLiteral{b, 1}).build(ctx);
+        newMin = test.createMin(solver, data, OptParams::bb_dec);
+        LitVec path;
+        REQUIRE(solver.pushRoot(step));
+        REQUIRE(newMin->integrate(solver));
+        REQUIRE(solver.rootLevel() == 2); // step and tag
+        REQUIRE((solver.assume(a) && solver.propagate()));
+        REQUIRE((solver.assume(b) && solver.propagate()));
+        REQUIRE(newMin->handleModel(solver));
+        solver.undoUntil(0);
+        REQUIRE((newMin->integrate(solver) && solver.propagate()));
+        REQUIRE((solver.assume(c) && solver.propagate()));
+        solver.setStopConflict();
+        REQUIRE(solver.rootLevel() == 3);
+        REQUIRE(newMin->handleUnsat(solver, true, path));
+        REQUIRE(path.empty());
+        REQUIRE(solver.rootLevel() == 1);
+        REQUIRE(solver.isTrue(step));
+    }
 }
 
 TEST_CASE("Core-guided minimize", "[constraint][asp]") {

@@ -466,6 +466,8 @@ bool DefaultMinimize::handleUnsat(Solver& s, bool up, LitVec& out) {
     uint32_t dl   = s.isTrue(tag_) ? s.level(tag_.var()) : 0;
     relaxBound(false);
     if (more && dl && dl <= s.rootLevel()) {
+        // NOTE: A stop conflict temporarily increases the root level, hence restore the original one first.
+        s.clearStopConflict();
         s.popRootLevel(s.rootLevel() - dl, &out); // pop and remember the new path
         return s.popRootLevel(1);                 // pop tag - disable constraint
     }
@@ -1205,6 +1207,8 @@ bool UncoreMinimize::popPath(Solver& s, uint32_t dl) {
 
 bool UncoreMinimize::relax(Solver& s, bool reset) {
     if (next_ && not reset) {
+        // NOTE: A stop conflict temporarily increases the root level, hence restore the original one first.
+        s.clearStopConflict();
         // commit cores of last model
         if (todo_.shrink()) {
             popPath(s, 0); // s might still be on its backtrack level

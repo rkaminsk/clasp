@@ -1230,6 +1230,60 @@ TEST_CASE("Facade", "[facade]") {
         { libclasp.solve(SolveMode::yield); }
         REQUIRE((not libclasp.solving() && not libclasp.result().exhausted()));
     }
+    SECTION("testInterruptAfterShrinkLimit") {
+        // interrupts once the limit for shrinking a core has been reached
+        struct Prop : PostPropagator {
+            explicit Prop(ClaspFacade& f) : facade(&f) {}
+            [[nodiscard]] uint32_t priority() const override { return priority_reserved_ufs + 1; }
+            bool                   propagateFixpoint(Solver& s, PostPropagator* ctx) override {
+                if (auto* limit = s.getPost(priority_reserved_ufs + 2); limit != last) {
+                    last = limit;
+                    base = s.stats.conflicts;
+                }
+                if (last && not ctx && not fired && s.stats.conflicts >= base + 2 && s.decisionLevel() > s.rootLevel()) {
+                    fired = true;
+                    facade->interrupt(1);
+                }
+                return true;
+            }
+            ClaspFacade*    facade;
+            PostPropagator* last  = nullptr;
+            uint64_t        base  = 0;
+            bool            fired = false;
+        };
+        auto trim = GENERATE(OptParams::usc_trim_lin, OptParams::usc_trim_bin, OptParams::usc_trim_min);
+        CAPTURE(trim);
+        config.solve.numModels       = 0;
+        config.addSolver(0).opt.type = OptParams::type_usc;
+        config.addSolver(0).opt.trim = trim;
+        config.addSolver(0).opt.tLim = 1;
+        // pigeonhole problem in which pigeons can be left out: x(p*holes+h+1) for pigeon p in hole h
+        constexpr int pigeons = 7, holes = 6;
+        auto          in      = [](int p, int h) { return "x" + std::to_string(p * holes + h + 1); };
+        auto          out     = [](int p) { return "x" + std::to_string(pigeons * holes + p + 1); };
+        std::string   prg     = "{x1", minimize;
+        for (int v = 2; v <= pigeons * (holes + 1); ++v) { prg.append(";x").append(std::to_string(v)); }
+        prg.append("}.\n");
+        for (int p = 0; p != pigeons; ++p) {
+            prg.append(":- not ").append(out(p));
+            for (int h = 0; h != holes; ++h) { prg.append(", not ").append(in(p, h)); }
+            prg.append(".\n");
+            for (int q = p + 1; q != pigeons; ++q) {
+                for (int h = 0; h != holes; ++h) {
+                    prg.append(":- ").append(in(p, h)).append(", ").append(in(q, h)).append(".\n");
+                }
+            }
+            minimize.append(p ? "," : "").append(out(p)).append("=1");
+        }
+        prg.append("#minimize{").append(minimize).append("}.\n");
+        lpAdd(libclasp.startAsp(config, true), prg.c_str());
+        libclasp.prepare();
+        auto* prop = new Prop(libclasp);
+        libclasp.ctx.master()->addPost(prop);
+        auto res = libclasp.solve();
+        REQUIRE(prop->fired);
+        REQUIRE(res.interrupted());
+    }
     SECTION("testInterruptGenSolve") {
         config.solve.numModels = 0;
         lpAdd(libclasp.startAsp(config, true), "{x1}.");
