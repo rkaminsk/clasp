@@ -3235,4 +3235,33 @@ TEST_CASE("Solver mt", "[core][mt]") {
     }
 }
 #endif
+
+TEST_CASE("Solver replaces conflict clauses", "[core]") {
+    SharedContext ctx;
+    Literal       a = posLit(ctx.addVar(VarType::atom)), b = posLit(ctx.addVar(VarType::atom));
+    Literal       c = posLit(ctx.addVar(VarType::atom)), d = posLit(ctx.addVar(VarType::atom));
+    Literal       e = posLit(ctx.addVar(VarType::atom)), f = posLit(ctx.addVar(VarType::atom));
+    Solver&       s = ctx.startAddConstraints();
+    s.strategies().compress  = 1;
+    s.strategies().ccRepMode = SolverStrategies::cc_rep_decision;
+    SECTION("subsumed clause is kept") {
+        s.strategies().otfs = 2;
+        ctx.addBinary(~a, b);
+        ctx.addBinary(~a, c);
+        ClauseCreator cc(&s);
+        REQUIRE(cc.start().add(~d).add(~b).add(~c).add(e).end());
+        REQUIRE(cc.start().add(~d).add(~b).add(~c).add(f).end());
+        ctx.addBinary(~e, ~f);
+        REQUIRE(ctx.endInit());
+        REQUIRE((s.assume(a) && s.propagate()));
+        REQUIRE_FALSE((s.assume(d) && s.propagate()));
+        // the conflict clause {~d, ~b, ~c} subsumes both clauses but is replaced by {~d, ~a}
+        REQUIRE((s.resolveConflict() && s.isFalse(d)));
+        s.undoUntil(0);
+        REQUIRE((s.assume(~a) && s.propagate()));
+        REQUIRE((s.assume(b) && s.propagate()));
+        REQUIRE((s.assume(c) && s.propagate()));
+        REQUIRE((s.isFalse(d) || not s.assume(d) || not s.propagate()));
+    }
+}
 } // namespace Clasp::Test

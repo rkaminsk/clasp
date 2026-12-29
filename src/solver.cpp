@@ -1614,8 +1614,10 @@ auto Solver::simplifyConflictClause(LitVec& cc, ConstraintInfo& info, ClauseHead
         }
         clearSeen(cc[0].var());
     }
+    uint32_t repMode = cc.size() < std::max(strategy_.compress, decisionLevel() + 1) ? 0 : strategy_.ccRepMode;
     // 3. check if final clause subsumes rhs
-    if (rhs) {
+    // NOTE: If cc is about to be replaced in step 4, the clause that is actually learned might not subsume rhs.
+    if (rhs && repMode == 0) {
         temp_.clear();
         markSeen(cc[0].var());
         auto rhsLits = rhs->toLits();
@@ -1649,8 +1651,7 @@ auto Solver::simplifyConflictClause(LitVec& cc, ConstraintInfo& info, ClauseHead
         temp_.clear();
     }
     // 4. finalize
-    uint32_t repMode = cc.size() < std::max(strategy_.compress, decisionLevel() + 1) ? 0 : strategy_.ccRepMode;
-    jl               = finalizeConflictClause(cc, info, repMode);
+    jl = finalizeConflictClause(cc, info, repMode);
     // 5. bump vars implied by learnt constraints with small lbd
     if (not bumpAct_.empty()) {
         auto j      = bumpAct_.begin();
