@@ -3558,6 +3558,35 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         libclasp.interrupt(3); // either queued or dropped in favor of an interrupt queued by the other thread
         REQUIRE(libclasp.solve().interrupted());
     }
+    SECTION("testInterruptWhileReadingResult") {
+        // NOTE: A thread can read the result at a model while an interrupt from another thread lets the search finish.
+        //       Since a failure is a data race on the result, only a thread sanitizer detects it. For this, the
+        //       reader must not synchronize with any thread after reading the result.
+        config.solve.numModels = 0;
+        lpAdd(libclasp.startAsp(config, true), "{x1;x2}.");
+        for (int round = 0; round != 10; ++round) {
+            libclasp.prepare();
+            {
+                auto it = libclasp.solve(SolveMode::async_yield);
+                REQUIRE(it.model());
+                std::atomic<bool> started{false};
+                SolveResult       res{};
+                Clasp::mt::thread reader([&] {
+                    started = true;
+                    res     = it.get(); // either the result at the first model or the final one
+                });
+                for (int i = 0; i != 1000 && not started; ++i) { Clasp::mt::this_thread::yield(); }
+                bool interrupted = it.interrupt();
+                it.wait();
+                reader.join();
+                REQUIRE(interrupted);
+                REQUIRE(res.sat());
+                REQUIRE(res.interrupted() == (res.signal != 0));
+                REQUIRE(it.get().interrupted());
+            }
+            libclasp.update();
+        }
+    }
     SECTION("testGenSolveMt") {
         config.solve.numModels         = 0;
         config.solve.algorithm.threads = 2;

@@ -160,9 +160,11 @@ struct ClaspFacade::SolveStrategy {
     bool wait(double s) { return doWait(s); }
     void resume() { doNotify(event_resume); }
     bool setModel(const Solver& s, const Model& m) {
-        result_.flags |= SolveResult::res_sat;
-        bool ok        = not handler_ || handler_->onModel(s, m);
-        ok             = s.sharedContext()->report(s, m) && ok;
+        auto res   = result_.load();
+        res.flags |= SolveResult::res_sat;
+        result_.store(res);
+        bool ok = not handler_ || handler_->onModel(s, m);
+        ok      = s.sharedContext()->report(s, m) && ok;
         if (Potassco::test(mode_, SolveMode::yield)) {
             doNotify(event_model);
         }
@@ -244,6 +246,7 @@ private:
     }
     using SafeIntType  = mt::ThreadSafe<uint32_t>;
     using SafeTimeType = mt::ThreadSafe<double>;
+    using SafeResult   = mt::ThreadSafe<Result>;
     std::string   error_;
     EventHandler* handler_{nullptr};
     SigAtomic     signal_;
@@ -251,7 +254,7 @@ private:
     SafeIntType   state_;
     SafeIntType   failed_;   // set if operation failed - independent of any signal
     SafeTimeType  killTime_; // time of first successful interrupt
-    Result        result_{};
+    SafeResult    result_;   // NOTE: can be read at a model while an interrupted search finishes
     SolveMode     mode_{};
     uint32_t      aTop_{};
 };
@@ -268,7 +271,7 @@ void ClaspFacade::SolveStrategy::start(EventHandler* h, LitView a) {
         f.assume_.push_back(f.ctx.stepLiteral());
     }
     handler_ = h;
-    std::memset(&result_, 0, sizeof(SolveResult));
+    result_.store(Result{});
     try {
         doStart();
     }
@@ -339,7 +342,7 @@ void ClaspFacade::SolveStrategy::detachAlgo(bool more) {
                     [[fallthrough]];
                 case 3:
                     ++state;
-                    result_ = facade_->result();
+                    result_.store(facade_->result());
                     facade_->assume_.resize(aTop_);
                     if (error) {
                         setError(error); // must be visible once we are done
@@ -411,7 +414,7 @@ struct ClaspFacade::SolveStrategy::Async : SolveStrategy {
                 return false;
             }
         }
-        assert(ready());
+        // NOTE: The state was ready under the lock but another thread might have resumed the search since then.
         // acknowledge the current model or join if first to see done
         if (uint32_t prev = state_next; not state_.compare_exchange_strong(prev, state_model) && prev == state_done &&
                                         state_.compare_exchange_strong(prev, state_join)) {
