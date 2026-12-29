@@ -1066,6 +1066,44 @@ TEST_CASE("Core-guided minimize", "[constraint][asp]") {
         REQUIRE((solver.rootLevel() == 1 && solver.decision(1) == posLit(a)));
         REQUIRE((solver.isTrue(lits[0].lit) && solver.isFalse(lits[1].lit)));
     }
+    SECTION("testPendingLiteralsOnRootLevel") {
+        // Forces a literal on the root level once enough aux vars were added - like a clause from another thread.
+        struct Share : PostPropagator {
+            Share(Literal r, Literal x) : root(r), lit(x) {}
+            [[nodiscard]] uint32_t priority() const override { return priority_class_simple; }
+            bool                   propagateFixpoint(Solver& s, PostPropagator*) override {
+                if (s.numAuxVars() < 2 || s.decisionLevel() != 1 || s.isTrue(lit)) {
+                    return true;
+                }
+                return s.force(lit, Antecedent(root)) && s.propagateUntil(this);
+            }
+            Literal root;
+            Literal lit;
+        };
+        auto d    = ctx.addVar(VarType::atom);
+        auto step = posLit(ctx.addVar(VarType::atom));
+        for (auto v : {a, b, c, d}) { lits.push_back(WeightLiteral{posLit(v), 1}); }
+        ctx.startAddConstraints();
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ClauseCreator cc(&solver);
+        cc.start().add(posLit(a)).add(posLit(b)).add(posLit(c)).add(posLit(d)).end();
+        ctx.endInit();
+        solver.addPost(new Share(step, posLit(d)));
+        data->setMode(MinimizeMode::optimize);
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        REQUIRE(solver.pushRoot(step));
+        REQUIRE_FALSE(min->integrate(solver));
+        REQUIRE(min->handleUnsat(solver, true, gp)); // adds core {a, b, c, d}
+        REQUIRE(solver.decisionLevel() == 1);
+        REQUIRE(solver.numAuxVars() == 1);
+        for (auto v : {a, b, c}) { REQUIRE(solver.force(posLit(v), Antecedent(step))); }
+        while (not min->integrate(solver)) { REQUIRE(min->handleUnsat(solver, true, gp)); }
+        REQUIRE(BasicSolve(solver).solve() == value_true);
+        REQUIRE(min->handleModel(solver));
+        REQUIRE(data->optimum(0) == 4);
+    }
 
     SECTION("testMtBug1") {
         lits.push_back(WeightLiteral{posLit(a), 1});

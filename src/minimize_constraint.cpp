@@ -1140,7 +1140,13 @@ bool UncoreMinimize::pushPath(Solver& s) {
                 Literal  p   = assume_[i].lit;
                 Weight_t w   = x.weight;
                 assume_[j++] = assume_[i];
-                if (w < actW_) {
+                if (push && s.queueSize() && not s.propagate()) {
+                    // NOTE: Literals pending from adding a core have to be propagated before checking p. Otherwise, p
+                    //       could become false on the initial root level while pushing it, e.g. because of a clause from
+                    //       another thread.
+                    ok = false;
+                }
+                else if (w < actW_) {
                     nextW_ = std::max(nextW_, w);
                 }
                 else if (w > fixW) {
