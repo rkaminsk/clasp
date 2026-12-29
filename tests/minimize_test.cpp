@@ -25,6 +25,7 @@
 #pragma warning(disable : 4996) // std::equal may be unsafe
 #endif
 
+#include <clasp/clause.h>
 #include <clasp/minimize_constraint.h>
 #include <clasp/solve_algorithms.h>
 #include <clasp/solver.h>
@@ -1175,6 +1176,203 @@ TEST_CASE("Core-guided minimize", "[constraint][asp]") {
         REQUIRE_NOTHROW(min->handleUnsat(solver, true, gp));
         REQUIRE(solver.rootLevel() == r);
         REQUIRE(solver.hasConflict());
+    }
+    SECTION("testRootLevelShrinksBetweenPaths") {
+        auto x = posLit(ctx.addVar(VarType::atom));
+        auto y = posLit(ctx.addVar(VarType::atom));
+        lits.push_back(WeightLiteral{posLit(a), 3});
+        lits.push_back(WeightLiteral{posLit(b), 2});
+        lits.push_back(WeightLiteral{posLit(c), 2});
+        ctx.startAddConstraints();
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ctx.addBinary(posLit(a), posLit(b));
+        ctx.addBinary(posLit(a), posLit(c));
+        ctx.endInit();
+        data->setMode(MinimizeMode::optimize);
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        // the first path has two levels
+        REQUIRE((solver.pushRoot(x) && solver.pushRoot(y)));
+        while (not min->integrate(solver)) { REQUIRE(min->handleUnsat(solver, true, gp)); }
+        REQUIRE(solver.rootLevel() > 2); // the assumptions are on the path
+        // the path is replaced while optimizing, e.g. because of a restart
+        min->relax(solver, false);
+        solver.popRootLevel(solver.rootLevel());
+        // the second path has only one level because y is a fact by now
+        REQUIRE((solver.force(y) && solver.propagate()));
+        REQUIRE((solver.pushRoot(x) && solver.pushRoot(y)));
+        REQUIRE(solver.rootLevel() == 1);
+        BasicSolve solve(solver);
+        for (uint32_t steps = 0;;) {
+            REQUIRE(++steps <= 16u);
+            if (not min->integrate(solver) || solve.solve() == value_false) {
+                if (not min->handleUnsat(solver, true, gp)) {
+                    break;
+                }
+            }
+            else {
+                REQUIRE(min->handleModel(solver));
+            }
+        }
+        // the first assumption must not be mistaken for a part of the path
+        REQUIRE(data->optimum(0) == 3);
+        REQUIRE(data->lower(0) == 3);
+    }
+    SECTION("testFixedLiteralConflictsWithEnumPath") {
+        auto e    = ctx.addVar(VarType::atom);
+        auto x    = ctx.addVar(VarType::atom);
+        auto y    = ctx.addVar(VarType::atom);
+        auto step = posLit(ctx.addVar(VarType::atom));
+        lits.push_back(WeightLiteral{posLit(a), 2});
+        lits.push_back(WeightLiteral{posLit(b), 1});
+        lits.push_back(WeightLiteral{posLit(e), 1});
+        ctx.startAddConstraints();
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ClauseCreator cc(&solver);
+        // b or e must be true but unit propagation does not see it
+        cc.start().add(posLit(b)).add(posLit(e)).add(posLit(x)).add(posLit(y)).end();
+        cc.start().add(posLit(b)).add(posLit(e)).add(posLit(x)).add(negLit(y)).end();
+        cc.start().add(posLit(b)).add(posLit(e)).add(negLit(x)).add(posLit(y)).end();
+        cc.start().add(posLit(b)).add(posLit(e)).add(negLit(x)).add(negLit(y)).end();
+        ctx.setConcurrency(2, SharedContext::resize_reserve);
+        ctx.endInit();
+        data->setMode(MinimizeMode::enum_opt);
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        // another thread found a model with costs 1
+        Wsum_t opt = 1;
+        data->setOptimum(&opt);
+        REQUIRE(solver.pushRoot(step));
+        REQUIRE(min->integrate(solver));
+        REQUIRE(solver.isFalse(posLit(a))); // fixed because of the bound
+        REQUIRE(solver.rootLevel() == 3);   // step + two assumptions
+        REQUIRE(solver.numAuxVars() == 0);
+        // the other thread proves the optimum, this one gets a path split off while enumerating
+        data->markOptimal();
+        min->relax(solver, false);
+        solver.popRootLevel(solver.rootLevel());
+        REQUIRE(solver.pushRoot(step));
+        REQUIRE(solver.pushRoot(posLit(a)));
+        REQUIRE(solver.rootLevel() == 2);
+        REQUIRE_FALSE(min->integrate(solver));
+        REQUIRE(solver.hasConflict());
+        // the path has no optimal models - it must not be changed
+        REQUIRE_FALSE(min->handleUnsat(solver, true, gp));
+        REQUIRE(solver.hasConflict());
+        REQUIRE(solver.rootLevel() == 2);
+    }
+    SECTION("testEnumPathLongerThanRelaxedAssumptions") {
+        auto e    = ctx.addVar(VarType::atom);
+        auto x    = ctx.addVar(VarType::atom);
+        auto y    = ctx.addVar(VarType::atom);
+        auto step = posLit(ctx.addVar(VarType::atom));
+        lits.push_back(WeightLiteral{posLit(a), 2});
+        lits.push_back(WeightLiteral{posLit(b), 1});
+        lits.push_back(WeightLiteral{posLit(e), 1});
+        ctx.startAddConstraints();
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ClauseCreator cc(&solver);
+        // b or e must be true but unit propagation does not see it
+        cc.start().add(posLit(b)).add(posLit(e)).add(posLit(x)).add(posLit(y)).end();
+        cc.start().add(posLit(b)).add(posLit(e)).add(posLit(x)).add(negLit(y)).end();
+        cc.start().add(posLit(b)).add(posLit(e)).add(negLit(x)).add(posLit(y)).end();
+        cc.start().add(posLit(b)).add(posLit(e)).add(negLit(x)).add(negLit(y)).end();
+        ctx.setConcurrency(2, SharedContext::resize_reserve);
+        ctx.endInit();
+        data->setMode(MinimizeMode::enum_opt);
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        // another thread found a model with costs 1
+        Wsum_t opt = 1;
+        data->setOptimum(&opt);
+        REQUIRE(solver.pushRoot(step));
+        REQUIRE(min->integrate(solver));
+        REQUIRE(solver.isFalse(posLit(a))); // fixed because of the bound
+        REQUIRE(solver.rootLevel() == 3);   // step + two assumptions
+        // the other thread proves the optimum, this one gets a path split off while enumerating that has more levels
+        // than the path with the assumptions had
+        data->markOptimal();
+        min->relax(solver, false);
+        solver.popRootLevel(solver.rootLevel());
+        REQUIRE(solver.pushRoot(step));
+        REQUIRE(solver.pushRoot(posLit(x)));
+        REQUIRE(solver.pushRoot(posLit(y)));
+        REQUIRE(solver.pushRoot(posLit(c)));
+        REQUIRE(solver.pushRoot(posLit(a)));
+        REQUIRE(solver.rootLevel() == 5);
+        REQUIRE_FALSE(min->integrate(solver));
+        REQUIRE(solver.hasConflict());
+        // the path has no optimal models - neither must it be changed nor must the levels of the old path be used
+        REQUIRE_NOTHROW(min->handleUnsat(solver, true, gp));
+        REQUIRE(solver.hasConflict());
+        REQUIRE(solver.rootLevel() == 5);
+    }
+    SECTION("testUnhandledAssumptionConflictBeforeEnumPath") {
+        auto e    = ctx.addVar(VarType::atom);
+        auto step = posLit(ctx.addVar(VarType::atom));
+        lits.push_back(WeightLiteral{posLit(a), 2});
+        lits.push_back(WeightLiteral{posLit(b), 1});
+        lits.push_back(WeightLiteral{posLit(e), 1});
+        ctx.startAddConstraints();
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ctx.addBinary(posLit(b), posLit(e));
+        ctx.setConcurrency(2, SharedContext::resize_reserve);
+        ctx.endInit();
+        data->setMode(MinimizeMode::enum_opt);
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        // another thread found a model with costs 1
+        Wsum_t opt = 1;
+        data->setOptimum(&opt);
+        REQUIRE(solver.pushRoot(step));
+        // the second assumption is false after pushing the first one
+        REQUIRE_FALSE(min->integrate(solver));
+        REQUIRE(solver.hasConflict());
+        REQUIRE(solver.rootLevel() == 2); // step + first assumption
+        // the other thread proves the optimum before the conflict is handled, this one gets a path split off while
+        // enumerating
+        data->markOptimal();
+        min->relax(solver, false);
+        solver.popRootLevel(solver.rootLevel());
+        REQUIRE(solver.pushRoot(step));
+        REQUIRE(solver.pushRoot(posLit(a)));
+        REQUIRE(solver.rootLevel() == 2);
+        REQUIRE_FALSE(min->integrate(solver));
+        REQUIRE(solver.hasConflict());
+        // the path has no optimal models - the old conflict must not be analyzed
+        REQUIRE_FALSE(min->handleUnsat(solver, true, gp));
+        REQUIRE(solver.hasConflict());
+        REQUIRE(solver.rootLevel() == 2);
+    }
+    SECTION("testUnhandledAssumptionConflictBeforeNextPath") {
+        auto e = ctx.addVar(VarType::atom);
+        auto x = posLit(ctx.addVar(VarType::atom));
+        lits.push_back(WeightLiteral{posLit(a), 1});
+        lits.push_back(WeightLiteral{posLit(b), 1});
+        ctx.startAddConstraints();
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ctx.addBinary(posLit(a), posLit(b));
+        ctx.addBinary(posLit(e), posLit(c));
+        ctx.endInit();
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        // the second assumption is false after pushing the first one
+        REQUIRE_FALSE(min->integrate(solver));
+        REQUIRE(solver.hasConflict());
+        // the path is replaced before the conflict is handled
+        min->relax(solver, false);
+        solver.popRootLevel(solver.rootLevel());
+        REQUIRE(solver.pushRoot(x));
+        while (not min->integrate(solver)) { REQUIRE(min->handleUnsat(solver, true, gp)); }
+        // the old conflict must not be part of a core
+        REQUIRE(solver.search(-1, UINT32_MAX) == value_true);
+        REQUIRE(data->lower(0) == 1);
+        REQUIRE(solver.isTrue(posLit(a)) != solver.isTrue(posLit(b)));
     }
 }
 } // namespace Clasp::Test

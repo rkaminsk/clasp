@@ -1191,6 +1191,11 @@ bool UncoreMinimize::relax(Solver& s, bool reset) {
     }
     init_ = 1;
     next_ = 0;
+    // NOTE: The assumptions are released and the path is replaced after relaxing. The root level of the next path can
+    //       differ, e.g. if one of its literals became a fact. Hence, neither the saved levels nor a conflict between
+    //       the old assumptions that was not yet handled must be kept.
+    aTop_ = eRoot_;
+    conflict_.clear();
     return not enum_ || enum_->relax(s, reset);
 }
 
