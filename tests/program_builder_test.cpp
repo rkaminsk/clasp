@@ -1441,6 +1441,25 @@ TEST_CASE("Logic program", "[asp]") {
         writeAspif(lp, str);
         REQUIRE(str.str().find("1 0 0 0 1 1") != std::string::npos);
     }
+    SECTION("testAcceptDropsFalseBodyConditions") {
+        // The body of the condition becomes false only after it got a literal in the single pass.
+        lp.start(ctx, LogicProgram::AspOptions().iterations(1));
+        lpAdd(lp, "a :- not b. {d}.");
+        auto cond = Potassco::LitVec{Potassco::neg(a), Potassco::neg(c)};
+        lp.addAcycEdge(0u, 0u, cond);
+        lp.addDomHeuristic(d, DomModType::level, 1, 1, cond);
+        auto& t = lp.theoryData();
+        t.addTerm(0, "Theory");
+        t.addElement(0, {}, lp.newCondition(cond));
+        Id_t elem = 0;
+        t.addAtom(e, 0, {&elem, 1u});
+        lp.endProgram();
+        std::stringstream str;
+        writeAspif(lp, str);
+        REQUIRE(countLines(str, "8 ") == 0u);             // no #edge
+        REQUIRE(countLines(str, "7 ") == 0u);             // no #heuristic
+        REQUIRE(countLines(str, "9 4 0 0 2 -1 1") == 1u); // contradictory condition
+    }
     SECTION("testGeneralOutputNotSupportedInSmodels") {
         lp.start(ctx);
         SECTION("add fact") {

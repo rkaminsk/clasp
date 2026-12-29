@@ -2747,18 +2747,22 @@ auto LogicProgram::falseAtom() -> Atom_t {
 
 bool LogicProgram::extractCondition(Id_t cId, Potassco::LitVec& cond) const {
     cond.clear();
-    if (cId == false_id || (frozen() && getLiteral(cId) == lit_false)) {
+    const PrgBody* body = nullptr;
+    if (isBody(cId)) {
+        POTASSCO_CHECK_PRE(validBody(nodeId(cId)), "Invalid condition");
+        body = getRootBody(nodeId(cId));
+    }
+    // NOTE: A body that is derived to false loses its false subgoals but can keep the literal it was assigned before.
+    //       Hence, the value of the body has to be checked, too. Its remaining subgoals do not make it false.
+    if (cId == false_id || (frozen() && getLiteral(cId) == lit_false) || (body && body->value() == value_false)) {
         auto v = isAtom(cId) ? Potassco::atom(cId) : std::max(index_->con, 1u);
         cond.assign({Potassco::neg(v), Potassco::lit(v)});
         return false;
     }
-    if (not cId || isAtom(cId)) {
+    if (not body) {
         cond.assign(cId != 0, Potassco::lit(cId));
         return true;
     }
-    Id_t bId = nodeId(cId);
-    POTASSCO_ASSERT(validBody(bId), "Invalid literal");
-    const PrgBody* body = getRootBody(bId);
     cond.reserve(body->size());
     for (auto g : body->goals()) { cond.push_back(toInt(g)); }
     return true;
