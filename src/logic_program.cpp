@@ -704,22 +704,32 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
         }
     }
     // visit atoms from previous steps that were assigned in this step
-    Potassco::DynamicBitset thawed; // externals that were defined in this step but for which nothing was printed yet
+    // Atoms whose status changes when reading the program unless something is printed for them:
+    // - externals that were defined in this step would stay external,
+    // - theory atoms without rules would be free (see freezeTheory()) even if preprocessing removed all their rules.
+    Potassco::DynamicBitset pending;
+    if (frozen()) {
+        for (const auto* a : theory_.currAtoms()) {
+            if (auto id = a->atom(); isNew(id) && not isExternal(id)) {
+                pending.add(id);
+            }
+        }
+    }
     if (incData_) {
-        for (auto x : unfreeze()) { thawed.add(x); }
-        for (auto x : auxData_->external) { thawed.remove(x); } // already handled above
+        for (auto x : unfreeze()) { pending.add(x); }
+        for (auto x : auxData_->external) { pending.remove(x); } // already handled above
         for (auto i : irange(1u, startAtom())) {
             const auto* atom = atoms_[i];
             if (not atom->relevant() || atom->value() == value_free || not inProgram(i) || incData_->fixed.contains(i)) {
                 continue;
             }
-            if (thawed.contains(i) && atom->isFact()) {
+            if (pending.contains(i) && atom->isFact()) {
                 out.rule(HeadType::disjunctive, Potassco::toSpan(i), {});
-                thawed.remove(i);
+                pending.remove(i);
             }
-            else if (thawed.contains(i) && atom->value() == value_false) { // none of its rules can apply
+            else if (pending.contains(i) && atom->value() == value_false) { // none of its rules can apply
                 out.external(i, Potassco::TruthValue::release);
-                thawed.remove(i);
+                pending.remove(i);
             }
             else {
                 auto body = atom->value() != value_false ? Potassco::neg(i) : Potassco::lit(i);
@@ -733,14 +743,19 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
             auto head = Potassco::toSpan(i);
             if (auto body = Potassco::lit(getRootId(i)); isFact(Potassco::atom(body))) {
                 out.rule(HeadType::disjunctive, head, {});
+                pending.remove(i);
             }
             else if (inProgram(Potassco::atom(body))) {
                 out.rule(HeadType::disjunctive, head, Potassco::toSpan(body));
+                pending.remove(i);
             }
         }
         else if (atom->value() != value_free && (atoms_[i]->value() != value_false || inProgram(i) || isExternal(i))) {
             auto body = atoms_[i]->value() != value_false ? Potassco::neg(i) : Potassco::lit(i);
             out.rule(HeadType::disjunctive, {}, Potassco::toSpan(body));
+            if (body > 0) {
+                pending.remove(i);
+            }
         }
     }
     // visit program rules
@@ -769,7 +784,7 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
                         head   = h.node();
                         r.head = Potassco::toSpan(head);
                         outRule(out, r);
-                        thawed.remove(head);
+                        pending.remove(head);
                     }
                     else if (h.isChoice()) {
                         choice.push_back(h.node());
@@ -792,7 +807,7 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
                 r.head = choice;
                 r.ht   = HeadType::choice;
                 outRule(out, r);
-                for (auto a : choice) { thawed.remove(a); }
+                for (auto a : choice) { pending.remove(a); }
             }
             if (numDis) {
                 for (auto h : b->heads()) {
@@ -801,7 +816,7 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
                         r.head     = d->atoms();
                         r.ht       = HeadType::disjunctive;
                         outRule(out, r);
-                        for (auto a : d->atoms()) { thawed.remove(a); }
+                        for (auto a : d->atoms()) { pending.remove(a); }
                         if (--numDis == 0) {
                             break;
                         }
@@ -813,9 +828,9 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
     // Externals without any remaining rule would otherwise stay external in the printed program.
     if (incData_) {
         for (auto x : unfreeze()) {
-            if (thawed.contains(x)) {
+            if (pending.contains(x)) {
                 out.external(x, Potassco::TruthValue::release);
-                thawed.remove(x);
+                pending.remove(x);
             }
         }
     }
@@ -877,10 +892,12 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
 
     if (theory_.numAtoms()) {
         struct This final : TheoryData::Visitor {
-            This(const LogicProgram& p, Potassco::AbstractProgram& o, Potassco::LitVec& c)
+            This(const LogicProgram& p, Potassco::AbstractProgram& o, Potassco::LitVec& c,
+                 const Potassco::DynamicBitset& b)
                 : self(&p)
                 , out(&o)
-                , cond(&c) {}
+                , cond(&c)
+                , pending(&b) {}
             void visit(const TheoryData& data, Id_t termId, const Potassco::TheoryTerm& t) override {
                 if (not addTermSeen(termId)) {
                     return;
@@ -903,7 +920,8 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
                 data.accept(a, *this, TheoryData::visit_current);
                 Potassco::print(*out, a);
                 const Atom_t id = a.atom();
-                if (self->validAtom(id) && not self->inProgram(id) && self->getAtom(id)->fixed() == value_false) {
+                if (pending->contains(id) ||
+                    (self->validAtom(id) && not self->inProgram(id) && self->getAtom(id)->fixed() == value_false)) {
                     Lit_t x = Potassco::lit(id);
                     out->rule(HeadType::disjunctive, {}, Potassco::toSpan(x));
                 }
@@ -911,11 +929,12 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
             bool addTermSeen(Id_t id) { return seen.add(id * 2); }
             bool addElemSeen(Id_t id) { return seen.add((id * 2) + 1); }
 
-            const LogicProgram*        self;
-            Potassco::AbstractProgram* out;
-            Potassco::LitVec*          cond;
-            Potassco::DynamicBitset    seen;
-        } self(*this, out, lits);
+            const LogicProgram*            self;
+            Potassco::AbstractProgram*     out;
+            Potassco::LitVec*              cond;
+            const Potassco::DynamicBitset* pending;
+            Potassco::DynamicBitset        seen;
+        } self(*this, out, lits, pending);
         theory_.accept(self, TheoryData::visit_current);
     }
 }

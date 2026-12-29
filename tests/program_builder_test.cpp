@@ -1460,6 +1460,58 @@ TEST_CASE("Logic program", "[asp]") {
         REQUIRE(countLines(str, "7 ") == 0u);             // no #heuristic
         REQUIRE(countLines(str, "9 4 0 0 2 -1 1") == 1u); // contradictory condition
     }
+    SECTION("testAcceptFalsifiesTheoryAtomsWithoutRules") {
+        // A theory atom without rules is free when the printed program is read.
+        std::stringstream str;
+        auto              addTheoryAtom = [&](Atom_t atom) {
+            auto& t = lp.theoryData();
+            if (not t.hasTerm(0)) {
+                t.addTerm(0, "Theory");
+            }
+            t.addAtom(atom, 0, {});
+        };
+        SECTION("rule removed") {
+            lpAdd(lp.start(ctx), "a | b. :- not b.");
+            addTheoryAtom(a);
+            SECTION("beforeEnd") {
+                writeAspif(lp, str);
+                REQUIRE(countLines(str, "1 0 0 0 1 1") == 0u);
+                REQUIRE(countLines(str, "1 0 2 1 2 0 0") == 1u);
+            }
+            SECTION("afterEnd") {
+                lp.endProgram();
+                REQUIRE_FALSE(lp.inProgram(a));
+                REQUIRE(lp.getRootAtom(a)->value() == value_free);
+                writeAspif(lp, str);
+                REQUIRE(countLines(str, "1 0 0 0 1 1") == 1u);
+            }
+        }
+        SECTION("rule not printed") {
+            lpAdd(lp.start(ctx, LogicProgram::AspOptions().backpropagate()), "a :- b. a | b | c. {c}. :- not c.");
+            addTheoryAtom(a);
+            lp.endProgram();
+            REQUIRE(lp.inProgram(a));
+            REQUIRE(lp.getRootAtom(a)->value() == value_free);
+            writeAspif(lp, str);
+            REQUIRE(countLines(str, "1 0 1 3 0 1 -1") == 1u); // c :- not a.
+            REQUIRE(countLines(str, "1 0 0 0 1 1") == 1u);
+        }
+        SECTION("rule printed") {
+            lpAdd(lp.start(ctx), "{b}. a :- b. c :- not b.");
+            addTheoryAtom(a);
+            addTheoryAtom(c);
+            lp.endProgram();
+            writeAspif(lp, str);
+            REQUIRE(countLines(str, "1 0 0 0 1") == 0u);
+        }
+        SECTION("free atom") {
+            lpAdd(lp.start(ctx), "b :- a.");
+            addTheoryAtom(a);
+            lp.endProgram();
+            writeAspif(lp, str);
+            REQUIRE(countLines(str, "1 0 0 0 1") == 0u);
+        }
+    }
     SECTION("testGeneralOutputNotSupportedInSmodels") {
         lp.start(ctx);
         SECTION("add fact") {
