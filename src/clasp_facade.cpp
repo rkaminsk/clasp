@@ -465,34 +465,63 @@ struct ClaspFacade::SolveData {
     ~SolveData() { reset(); }
     void init(AlgoPtr a, EnumPtr e);
     void reset();
+    void release();
     bool prepareEnum(SharedContext& actx, EnumMode mode, const EnumOptions& options);
     bool interrupt(int sig) {
-        if (solving()) {
-            return active->interrupt(sig);
+        // NOTE: An interrupt can come from another thread or a signal handler at any time. Hence, it must neither
+        //       block nor use a strategy that is about to be destroyed. For this, it registers as user before it
+        //       takes the strategy, and release() waits for registered users after it has hidden the strategy.
+        if (active.load()) {
+            struct User {
+                explicit User(SafeCount& c) : count(c) { count.add(1); }
+                ~User() { count.sub(1); }
+                SafeCount& count;
+            } user{users};
+            if (auto* s = active.load(); s && s->running()) {
+                return s->interrupt(sig);
+            }
         }
         if (sig != SolveStrategy::sig_cancel) {
             qSig.set_if_unset(sig);
         }
         return false;
     }
-    [[nodiscard]] bool onModel(const Solver& s, const Model& m) const { return not active || active->setModel(s, m); }
-    [[nodiscard]] bool onUnsat(const Solver& s, const Model& m) const { return not active || active->setUnsat(s, m); }
-    [[nodiscard]] bool solving() const { return active && active->running(); }
+    [[nodiscard]] bool onModel(const Solver& s, const Model& m) const {
+        auto* a = active.load();
+        return not a || a->setModel(s, m);
+    }
+    [[nodiscard]] bool onUnsat(const Solver& s, const Model& m) const {
+        auto* a = active.load();
+        return not a || a->setUnsat(s, m);
+    }
+    [[nodiscard]] bool solving() const {
+        auto* a = active.load();
+        return a && a->running();
+    }
     [[nodiscard]] auto lastModel() const -> const Model* { return en.get() ? &en->lastModel() : nullptr; }
-    [[nodiscard]] auto unsatCore() const -> LitView { return active ? active->unsatCore() : LitView{}; }
+    [[nodiscard]] auto unsatCore() const -> LitView {
+        auto* a = active.load();
+        return a ? a->unsatCore() : LitView{};
+    }
     [[nodiscard]] auto minimizer() const -> MinPtr { return en.get() ? en->minimizer() : nullptr; }
     [[nodiscard]] auto enumerator() const -> Enumerator* { return en.get(); }
     [[nodiscard]] auto modelType() const -> int { return en.get() ? en->modelType() : 0; }
-    [[nodiscard]] auto signal() const -> int { return solving() ? active->signal() : static_cast<int>(qSig); }
+    [[nodiscard]] auto signal() const -> int {
+        auto* a = active.load();
+        return a && a->running() ? a->signal() : static_cast<int>(qSig);
+    }
 
-    EnumPtr        en;
-    AlgoPtr        algo;
-    SolveStrategy* active = nullptr;
-    SigAtomic      qSig;
-    bool           keepPrg       = false;
-    bool           prepared      = false;
-    bool           solved        = false;
-    bool           interruptible = false;
+    using SafeStrategy = mt::ThreadSafe<SolveStrategy*>;
+    using SafeCount    = mt::ThreadSafe<uint32_t>;
+    EnumPtr      en;
+    AlgoPtr      algo;
+    SafeStrategy active; // also read by interrupt()
+    SafeCount    users;  // number of interrupts that might use the active strategy
+    SigAtomic    qSig;
+    bool         keepPrg       = false;
+    bool         prepared      = false;
+    bool         solved        = false;
+    bool         interruptible = false;
 };
 void ClaspFacade::SolveData::init(AlgoPtr a, EnumPtr e) {
     en   = std::move(e);
@@ -502,10 +531,9 @@ void ClaspFacade::SolveData::init(AlgoPtr a, EnumPtr e) {
     }
 }
 void ClaspFacade::SolveData::reset() {
-    if (active) {
-        active->interrupt(SolveStrategy::sig_cancel);
-        active->release();
-        active = nullptr;
+    if (auto* a = active.load(); a) {
+        a->interrupt(SolveStrategy::sig_cancel);
+        release();
     }
     if (algo.get()) {
         algo->resetSolve();
@@ -515,9 +543,18 @@ void ClaspFacade::SolveData::reset() {
     }
     prepared = solved = false;
 }
+void ClaspFacade::SolveData::release() {
+    if (auto* a = active.exchange(nullptr); a) {
+#if CLASP_HAS_THREADS
+        // NOTE: New interrupts no longer see the strategy but one in progress might still use it.
+        while (users.load() != 0) { mt::this_thread::yield(); }
+#endif
+        a->release();
+    }
+}
 
 bool ClaspFacade::SolveData::prepareEnum(SharedContext& actx, EnumMode mode, const EnumOptions& options) {
-    POTASSCO_CHECK_PRE(not active, "Solve operation still active");
+    POTASSCO_CHECK_PRE(not active.load(), "Solve operation still active");
     bool ok      = true;
     auto optMode = options.optMode;
     auto numM    = options.numModels;
@@ -1271,17 +1308,18 @@ auto ClaspFacade::solve(SolveMode p, LitView a, EventHandler* eh) -> SolveHandle
     if (stats_) {
         stats_->freeze();
     }
-    solve_->active = SolveStrategy::create(p, *this, *solve_->algo.get());
+    auto* active = SolveStrategy::create(p, *this, *solve_->algo.get());
+    solve_->active.store(active);
     try {
-        solve_->active->start(eh, a);
+        active->start(eh, a);
     }
     catch (...) {
         if (not solve_->solved) { // not even started
-            std::exchange(solve_->active, nullptr)->release();
+            solve_->release();
         }
         throw;
     }
-    return SolveHandle(solve_->active);
+    return SolveHandle(active);
 }
 auto ClaspFacade::solve(LitView a, EventHandler* handler) -> Result { return solve(SolveMode::def, a, handler).get(); }
 

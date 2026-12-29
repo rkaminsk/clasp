@@ -3536,6 +3536,28 @@ TEST_CASE("Facade mt", "[facade][mt]") {
         step1.cancel();
         REQUIRE_FALSE(libclasp.solving());
     }
+    SECTION("testInterruptBetweenSearches") {
+        // NOTE: An interrupt from another thread must not use a search that the next update destroys. Since a failure
+        //       is a use of freed memory, only a sanitizer detects it.
+        auto mode = GENERATE(SolveMode::def, SolveMode::async);
+        CAPTURE(mode);
+        lpAdd(libclasp.startAsp(config, true), "{x1}.");
+        libclasp.enableSolveInterrupts();
+        std::atomic<bool> done{false};
+        Clasp::mt::thread other([&] {
+            while (not done) { libclasp.interrupt(2); }
+        });
+        for (int i = 0; i != 2000; ++i) {
+            libclasp.prepare();
+            std::ignore = libclasp.solve(mode).get();
+            libclasp.update();
+        }
+        done = true;
+        other.join();
+        libclasp.prepare();
+        libclasp.interrupt(3); // either queued or dropped in favor of an interrupt queued by the other thread
+        REQUIRE(libclasp.solve().interrupted());
+    }
     SECTION("testGenSolveMt") {
         config.solve.numModels         = 0;
         config.solve.algorithm.threads = 2;
