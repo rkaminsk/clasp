@@ -583,7 +583,7 @@ public:
         int unset = 0;
         return sig_.compare_exchange_strong(unset, sig);
     }
-    int exchange(int sig) { return sig_.exchange(sig, mt::memory_order_acquire); }
+    int exchange(int sig) { return sig_.exchange(sig, mt::memory_order_acq_rel); }
 
 private:
     mt::ThreadSafe<int> sig_{0};

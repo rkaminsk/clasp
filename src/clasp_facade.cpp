@@ -474,20 +474,23 @@ struct ClaspFacade::SolveData {
         // NOTE: An interrupt can come from another thread or a signal handler at any time. Hence, it must neither
         //       block nor use a strategy that is about to be destroyed. For this, it registers as user before it
         //       takes the strategy, and release() waits for registered users after it has hidden the strategy.
-        if (active.load()) {
-            struct User {
-                explicit User(SafeCount& c) : count(c) { count.add(1); }
-                ~User() { count.sub(1); }
-                SafeCount& count;
-            } user{users};
-            if (auto* s = active.load(); s && s->running()) {
-                return s->interrupt(sig);
+        for (bool queued = false;; queued = true) {
+            if (active.load()) {
+                struct User {
+                    explicit User(SafeCount& c) : count(c) { count.add(1); }
+                    ~User() { count.sub(1); }
+                    SafeCount& count;
+                } user{users};
+                if (auto* s = active.load(); s && s->running()) {
+                    return (not queued || (sig = qSig.exchange(0)) != 0) && s->interrupt(sig);
+                }
+            }
+            // NOTE: A search that starts while the signal is queued might have looked for queued signals just
+            //       before. Hence, a queued signal is taken back and raised if a search is running afterward.
+            if (queued || sig == SolveStrategy::sig_cancel || not qSig.set_if_unset(sig)) {
+                return false;
             }
         }
-        if (sig != SolveStrategy::sig_cancel) {
-            qSig.set_if_unset(sig);
-        }
-        return false;
     }
     [[nodiscard]] bool onModel(const Solver& s, const Model& m) const {
         auto* a = active.load();
