@@ -1512,6 +1512,18 @@ TEST_CASE("Logic program", "[asp]") {
             REQUIRE(countLines(str, "1 0 0 0 1") == 0u);
         }
     }
+    SECTION("testAcceptKeepsTrueBodies") {
+        // The body of a is true but this is not propagated to c without backpropagation.
+        lpAdd(lp.start(ctx, LogicProgram::AspOptions().ext(LogicProgram::mode_transform_card)),
+              "a :- 1 {b=2, not c=1}. {c} :- 1 {not c, d}. e :- 1 {not f, a}. :- not a.");
+        lp.endProgram();
+        REQUIRE(lp.isFact(a));
+        REQUIRE(lp.getRootAtom(c)->value() == value_free);
+        std::stringstream str;
+        writeAspif(lp, str);
+        REQUIRE(countLines(str, "1 1 1 3 0 0") == 1u); // {c}.
+        REQUIRE(countLines(str, "1 0 0 0 1 3") == 1u); // :- c.
+    }
     SECTION("testGeneralOutputNotSupportedInSmodels") {
         lp.start(ctx);
         SECTION("add fact") {

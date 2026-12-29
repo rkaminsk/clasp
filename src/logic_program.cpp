@@ -669,6 +669,25 @@ static void outRule(Potassco::AbstractProgram& out, const Rule& r) {
         out.rule(r.ht, r.head, r.agg.bound, r.agg.lits);
     }
 }
+// Adds integrity constraints forcing the body of the given rule to true.
+static void outTrueBody(Potassco::AbstractProgram& out, const Rule& r, Potassco::WLitVec& temp) {
+    if (r.normal()) {
+        for (auto lit : r.cond) {
+            lit = Potassco::neg(lit);
+            out.rule(HeadType::disjunctive, {}, Potassco::toSpan(lit));
+        }
+    }
+    else {
+        // The body is false if the weights of its false literals exceed sum - bound.
+        temp.clear();
+        Weight_t sum = 0;
+        for (const auto& [lit, weight] : r.agg.lits) {
+            temp.push_back({Potassco::neg(lit), weight});
+            sum += weight;
+        }
+        out.rule(HeadType::disjunctive, {}, sum - r.agg.bound + 1, temp);
+    }
+}
 
 void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) const {
     if (not started()) {
@@ -763,13 +782,19 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
     using Potassco::Lit_t;
     VarVec      choice;
     RuleBuilder rb;
+    LpWLitVec   wlits;
     for (auto* b : bodies_) {
         rb.clear();
         choice.clear();
-        if (b->relevant() && (b->inRule() || b->value() == value_false) && b->toData(*this, rb)) {
+        if (b->relevant() && (b->inRule() || b->value() != value_free) && b->toData(*this, rb)) {
             if (b->value() == value_false) {
                 outRule(out, rb.rule());
                 continue;
+            }
+            // NOTE: Without backpropagation, the value of a body is not propagated to its subgoals. Furthermore,
+            //       the rules of the body do not imply it, e.g., if its heads are facts or have further rules.
+            if (b->value() != value_free) {
+                outTrueBody(out, rb.rule(), wlits);
             }
             uint32_t numDis = 0;
             Atom_t   head;
@@ -834,8 +859,7 @@ void LogicProgram::accept(Potassco::AbstractProgram& out, bool addPreamble) cons
             }
         }
     }
-    LpWLitVec wlits;
-    auto      relevant = [&](Potassco::WeightLit x) {
+    auto relevant = [&](Potassco::WeightLit x) {
         return x.weight != 0 &&
                (x.lit < 0 || (validAtom(Potassco::atom(x)) && inProgram(getRootId(Potassco::atom(x)))));
     };
