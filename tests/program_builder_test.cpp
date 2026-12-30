@@ -1524,6 +1524,30 @@ TEST_CASE("Logic program", "[asp]") {
         REQUIRE(countLines(str, "1 1 1 3 0 0") == 1u); // {c}.
         REQUIRE(countLines(str, "1 0 0 0 1 3") == 1u); // :- c.
     }
+    SECTION("testAcceptPrintsConditionsEquivalentToSums") {
+        // The condition with atoms a and b is equivalent to the sum body of b.
+        lp.start(ctx, LogicProgram::AspOptions().ext(LogicProgram::mode_transform_scc));
+        auto cond = Potassco::LitVec{Potassco::lit(a), Potassco::lit(b)};
+        lp.addAcycEdge(0u, 0u, cond);
+        lp.addDomHeuristic(c, DomModType::level, 1, 1, cond);
+        lpAdd(lp, "a. b :- 1 {c, not d}. {c;d}.");
+        lp.endProgram();
+        std::stringstream str;
+        writeAspif(lp, str);
+        REQUIRE(countLines(str, "8 0 0 1 2") == 1u);
+        REQUIRE(countLines(str, "7 0 3 1 1 1 2") == 1u);
+    }
+    SECTION("testAcceptPrintsConditionsEquivalentToTransformedSums") {
+        // The condition is equivalent to the sum body of f, which loses its head when its rule is transformed.
+        lp.start(ctx, LogicProgram::AspOptions().ext(LogicProgram::mode_transform_scc));
+        lp.addAcycEdge(0u, 0u, Potassco::LitVec{Potassco::neg(c), Potassco::lit(d)});
+        lpAdd(lp, "{a;b}. d :- e. f :- 1 {not b, e}. e :- f.");
+        lp.endProgram();
+        std::stringstream str;
+        writeAspif(lp, str);
+        CAPTURE(str.str());
+        REQUIRE(countLines(str, "8 0 0 1 6") == 1u);
+    }
     SECTION("testGeneralOutputNotSupportedInSmodels") {
         lp.start(ctx);
         SECTION("add fact") {

@@ -2806,6 +2806,10 @@ bool LogicProgram::extractCondition(Id_t cId, Potassco::LitVec& cond) const {
         cond.assign(cId != 0, Potassco::lit(cId));
         return true;
     }
+    // NOTE: The condition might have been merged with an equivalent sum body, which is not a conjunction of its subgoals.
+    //       Hence, its own body has to be used here, which keeps its subgoals.
+    body = getBody(nodeId(cId));
+    POTASSCO_ASSERT(body->bound() == body->sumW(), "Conjunction expected");
     cond.reserve(body->size());
     for (auto g : body->goals()) { cond.push_back(toInt(g)); }
     return true;
