@@ -6056,6 +6056,68 @@ TEST_CASE("Clingo propagator init", "[facade][propagator]") {
         REQUIRE_FALSE(s1.hasWatch(posLit(1), pp1));
     }
 
+    SECTION("missed step after step without changes") {
+        // Step 0: add [1]
+        Solver& s1 = ctx.pushSolver();
+        init.addWatch(posLit(1));
+        prop.onAttach = [once = true](const auto& a, PropagatorControl& ctl) mutable {
+            if (a.solverId() == 1 && std::exchange(once, false)) {
+                ctl.addWatch(encodeLit(posLit(5)));
+            }
+        };
+        init.addPropagator(s0);
+        init.addPropagator(s1);
+        ctx.endInit(true);
+        auto* pp1 = s1.getPost(PostPropagator::priority_class_general);
+        REQUIRE(s1.hasWatch(posLit(1), pp1));
+        REQUIRE(s1.hasWatch(posLit(5), pp1));
+
+        // Step 1: no changes
+        ctx.unfreeze();
+        init.unfreeze();
+        ctx.endInit(true);
+
+        ctx.unfreeze();
+        init.unfreeze();
+        // disable solver 1
+        ctx.setConcurrency(1u, SharedContext::resize_reserve);
+
+        SECTION("with changes") {
+            // Step 2: [, 2]
+            init.addWatch(posLit(2));
+            init.removeWatch(posLit(1));
+            ctx.endInit(true);
+            REQUIRE_FALSE(s1.hasWatch(posLit(2), pp1));
+
+            ctx.unfreeze();
+            init.unfreeze();
+            // re-enable solver 1
+            ctx.setConcurrency(2u, SharedContext::resize_reserve);
+            SECTION("then none") {}
+            SECTION("then more") { init.addWatch(posLit(3)); }
+            bool more = init.hasWatch(encodeLit(posLit(3)));
+            ctx.endInit(true);
+            REQUIRE(s1.hasWatch(posLit(2), pp1));
+            REQUIRE_FALSE(s1.hasWatch(posLit(1), pp1));
+            REQUIRE(s1.hasWatch(posLit(3), pp1) == more);
+        }
+        SECTION("without changes") {
+            // Step 2: no changes
+            ctx.endInit(true);
+
+            ctx.unfreeze();
+            init.unfreeze();
+            // re-enable solver 1
+            ctx.setConcurrency(2u, SharedContext::resize_reserve);
+            init.addWatch(posLit(3));
+            ctx.endInit(true);
+            REQUIRE(s1.hasWatch(posLit(1), pp1));
+            REQUIRE(s1.hasWatch(posLit(3), pp1));
+            // solver 1 missed nothing and must keep its own watch
+            REQUIRE(s1.hasWatch(posLit(5), pp1));
+        }
+    }
+
     SECTION("test init-solve interplay") {
         LitVec add;
         LitVec remove;

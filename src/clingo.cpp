@@ -520,7 +520,7 @@ public:
 
     auto apply(const SharedContext& ctx, Potassco::AbstractPropagator::Control& s,
                uint32_t solverGen) const -> uint32_t {
-        if (gen_ - solverGen <= 1 || (gen_ == 1 && solverGen == UINT32_MAX)) {
+        if (solverGen >= gen_) {
             POTASSCO_ASSERT(add_ <= size32(changes_), "generation not frozen!");
             // Solver has all but the latest changes.
             for (auto lit : std::span{changes_}.first(add_)) { s.addWatch(lit); }
@@ -547,7 +547,9 @@ public:
                 }
             }
         }
-        return gen_;
+        // NOTE: Count the latest changes as applied. Otherwise, a solver that misses them looks like one that has them
+        //       if there were no changes in the step before.
+        return gen_ + static_cast<uint32_t>(not changes_.empty());
     }
 
     void incGen() {
