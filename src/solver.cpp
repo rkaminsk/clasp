@@ -482,10 +482,25 @@ bool Solver::pushRoot(LitView path, bool pushStep, bool newPath) {
     if (newPath) {
         stats.addPath(path.size());
     }
+    auto ok = true;
+    auto n  = impliedPath_.size();
     for (auto lit : path) {
-        if (not pushRoot(lit)) {
-            return false;
+        if (ok = pushRoot(lit); not ok) {
+            break;
         }
+        // NOTE: A literal that is already true must also be passed on by copyGuidingPath(). It might only be implied by
+        //       clauses of another solver that omit literals true on its level 0, which include flipped decisions.
+        if (auto dl = level(lit.var());
+            (dl == 0 || decision(dl) != lit) && not isSentinel(lit) && not auxVar(lit.var())) {
+            impliedPath_.push_back(lit);
+        }
+    }
+    if (impliedPath_.size() != n) {
+        std::ranges::sort(impliedPath_);
+        truncateVec(impliedPath_, std::unique(impliedPath_.begin(), impliedPath_.end()));
+    }
+    if (not ok) {
+        return false;
     }
     ccInfo_.setActivity(1);
     return true;
@@ -522,6 +537,9 @@ bool Solver::popRootLevel(uint32_t n, LitVec* popped, bool aux) {
     }
     if (n) {
         ccInfo_.setActivity(1);
+    }
+    if (newRoot < rootLevel()) { // forget path literals that are about to be undone
+        erase_if(impliedPath_, [&](Literal p) { return level(p.var()) > newRoot; });
     }
     levels_.root       = newRoot;
     levels_.flip       = rootLevel();
@@ -583,6 +601,7 @@ void Solver::copyGuidingPath(LitVec& gpOut) {
             gpOut.push_back(lit.lit);
         }
     }
+    appendVec(gpOut, impliedPath_.begin(), impliedPath_.end());
 }
 bool Solver::splittable() const {
     if (decisionLevel() == rootLevel() || frozenLevel(rootLevel() + 1)) {

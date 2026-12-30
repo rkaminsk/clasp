@@ -305,6 +305,7 @@ public:
      *   - the decisions from levels [1, rootLevel()]
      *   - any literals that are implied on a level <= rootLevel() because of newly learnt
      *     information. This particularly includes literals flipped during model enumeration.
+     *   - the literals of paths added via pushRoot() that were already true when they were added.
      *
      * \param[out] out Where to store the guiding path.
      */
@@ -1015,6 +1016,7 @@ private:
     VarVec             epoch_;         // temporary vector for computing LBD
     VarVec             cflStamp_;      // temporary vector for computing number of conflicts in branch
     ImpliedList        impliedLits_;   // lits that were asserted on current dl but are logically implied earlier
+    LitVec             impliedPath_;   // lits of the root path that were already true when pushed
     ConstraintInfo     ccInfo_;        // temporary: information about conflict clause cc_
     Literal            tag_;           // aux literal for tagging learnt constraints
     uint32_t           dbIdx_;         // position of first new problem constraint in master db

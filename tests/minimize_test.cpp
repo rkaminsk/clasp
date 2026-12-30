@@ -1277,6 +1277,40 @@ TEST_CASE("Core-guided minimize", "[constraint][asp]") {
         REQUIRE(solver.hasConflict());
         REQUIRE(solver.rootLevel() == 1);
     }
+    SECTION("testImpliedPathLiteralAfterRemovingAuxVars") {
+        // A literal of the path that is already true when the path is pushed has no root level. It must still be passed
+        // on when the solver splits after the aux vars of its cores were removed (which pops and restores the path).
+        auto d = posLit(ctx.addVar(VarType::atom));
+        lits.push_back(WeightLiteral{posLit(a), 1});
+        lits.push_back(WeightLiteral{posLit(b), 1});
+        mb.add(0, lits);
+        data = mb.build(ctx);
+        ctx.addBinary(posLit(a), posLit(b));
+        ctx.addBinary(negLit(c), d);
+        ctx.setConcurrency(2, SharedContext::resize_reserve);
+        ctx.endInit();
+        data->setMode(MinimizeMode::enum_opt);
+        min = data->attach(solver, OptParams(OptParams::type_usc));
+        LitVec gp;
+        while (not min->integrate(solver)) { REQUIRE(min->handleUnsat(solver, true, gp)); }
+        Wsum_t opt = 1;
+        data->setOptimum(&opt);
+        REQUIRE(solver.numAuxVars() != 0);
+        data->markOptimal();
+        min->relax(solver, false);
+        solver.popRootLevel(solver.rootLevel());
+        LitVec path{posLit(c), d};
+        REQUIRE(solver.pushRoot(path));
+        REQUIRE(solver.rootLevel() == 1);
+        solver.copyGuidingPath(gp);
+        REQUIRE(gp == path);
+        REQUIRE(min->integrate(solver));
+        REQUIRE(solver.numAuxVars() == 0);
+        REQUIRE(solver.rootLevel() == 1);
+        REQUIRE(solver.isTrue(d));
+        solver.copyGuidingPath(gp);
+        REQUIRE(gp == path);
+    }
     SECTION("testRootLevelShrinksBetweenPaths") {
         auto x = posLit(ctx.addVar(VarType::atom));
         auto y = posLit(ctx.addVar(VarType::atom));

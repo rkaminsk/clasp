@@ -2064,6 +2064,50 @@ TEST_CASE("Solver", "[core]") {
         REQUIRE(contains(gp, ~c));
     }
 
+    SECTION("testSplitImpliedPathLiteral") {
+        auto a = posLit(ctx.addVar(VarType::atom));
+        auto b = posLit(ctx.addVar(VarType::atom));
+        auto c = posLit(ctx.addVar(VarType::atom));
+        auto d = posLit(ctx.addVar(VarType::atom));
+        ctx.startAddConstraints();
+        ctx.addBinary(~a, b);
+        ctx.endInit();
+        LitVec path{a, b};
+        REQUIRE(s.pushRoot(path));
+        REQUIRE((s.rootLevel() == 1 && s.isTrue(b)));
+        REQUIRE((s.assume(c) && s.propagate()));
+        LitVec gp;
+        REQUIRE(s.split(gp));
+        REQUIRE(gp == LitVec{a, b, ~c});
+        // literals of previous paths are not passed on
+        REQUIRE(s.clearAssumptions());
+        path.assign(1, ~a);
+        REQUIRE(s.pushRoot(path));
+        REQUIRE((s.assume(c) && s.propagate()));
+        REQUIRE(s.split(gp));
+        REQUIRE(gp == LitVec{~a, ~c});
+        // literals that are true on level 0 are passed on once
+        REQUIRE(s.clearAssumptions());
+        REQUIRE((s.force(d) && s.simplify()));
+        path.assign({d, lit_true, a, d});
+        for (int i = 0; i != 2; ++i) {
+            REQUIRE(s.clearAssumptions());
+            REQUIRE(s.pushRoot(path));
+        }
+        REQUIRE((s.assume(c) && s.propagate()));
+        REQUIRE(s.split(gp));
+        REQUIRE(gp == LitVec{a, d, ~c});
+        // literals are forgotten together with the root levels they are true on
+        REQUIRE(s.clearAssumptions());
+        path.assign({~b, ~a});
+        REQUIRE(s.pushRoot(path));
+        REQUIRE((s.rootLevel() == 1 && s.isFalse(a)));
+        gp.clear();
+        REQUIRE(s.popRootLevel(1, &gp));
+        REQUIRE(gp == LitVec{~b});
+        s.copyGuidingPath(gp);
+        REQUIRE(gp == LitVec{d});
+    }
     SECTION("testSplitFlipToNewRoot") {
         auto a = posLit(ctx.addVar(VarType::atom));
         auto b = posLit(ctx.addVar(VarType::atom));

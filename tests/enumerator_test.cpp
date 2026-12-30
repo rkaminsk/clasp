@@ -34,6 +34,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 using namespace std;
 namespace Clasp::Test {
 using namespace Clasp::Asp;
@@ -306,6 +310,67 @@ TEST_CASE("Enumerator", "[enum]") {
         solver2.assume(lp.getLiteral(2)) && solver2.propagate();
         solver2.assume(lp.getLiteral(3)) && solver2.propagate();
         REQUIRE(solver2.value(lp.getLiteral(4).var()) == value_free);
+    }
+
+    SECTION("testParallelBacktrackImpliedPathLiteral") {
+        // Clauses learnt after flipping a decision on level 0 omit the flipped literal. A solver that uses such a
+        // clause to derive a literal of its path must still pass the literal on when it splits.
+        auto g = posLit(ctx.addVar(VarType::atom));
+        auto a = posLit(ctx.addVar(VarType::atom));
+        auto x = posLit(ctx.addVar(VarType::atom));
+        auto d = posLit(ctx.addVar(VarType::atom));
+        auto f = posLit(ctx.addVar(VarType::atom));
+        ctx.startAddConstraints();
+        ctx.addTernary(g, a, x);
+        ctx.addTernary(g, a, ~x);
+        ctx.addBinary(~a, ~g);
+        ctx.setConcurrency(3);
+        ModelEnumerator e(ModelEnumerator::strategy_backtrack);
+        e.init(ctx);
+        Solver& solver2 = ctx.pushSolver();
+        Solver& solver3 = ctx.pushSolver();
+        ctx.endInit(true);
+
+        std::vector<std::string> models;
+        auto                     next = [&](Solver& s) {
+            if (s.search(UINT64_MAX, UINT32_MAX) != value_true) {
+                return false;
+            }
+            std::string m;
+            for (auto lit : {g, a, x, d, f}) { m.push_back(s.isTrue(lit) ? '1' : '0'); }
+            models.push_back(m);
+            return e.commitModel(s) && e.update(s);
+        };
+        LitVec path;
+        // the first solver enumerates all models with g and then flips g on level 0
+        REQUIRE(e.start(solver, path, true));
+        REQUIRE((solver.assume(g) && solver.propagate()));
+        for (int i = 0; i != 8; ++i) { REQUIRE(next(solver)); }
+        REQUIRE((solver.decisionLevel() == 0 && solver.isFalse(g)));
+        REQUIRE((solver.propagate() && solver.simplify()));
+        // it learns the unit clause a, which only holds without g
+        REQUIRE_FALSE((solver.assume(~a) && solver.propagate()));
+        REQUIRE((solver.resolveConflict() && solver.propagate()));
+        REQUIRE((solver.isTrue(a) && solver.level(a.var()) == 0));
+        // the second solver receives the clause and derives ~g from it
+        auto* unit = SharedLiterals::newShareable(LitVec{a}, ConstraintType::conflict);
+        REQUIRE(ClauseCreator::integrate(solver2, unit, {}));
+        REQUIRE((solver2.propagate() && solver2.isFalse(g)));
+        // the first solver splits off the models without d
+        REQUIRE((solver.assume(d) && solver.propagate()));
+        REQUIRE(solver.split(path));
+        REQUIRE(path == LitVec{~g, ~d});
+        REQUIRE(e.start(solver2, path, true));
+        // the second solver splits off the models without f for a solver that did not receive the clause
+        REQUIRE((solver2.assume(f) && solver2.propagate()));
+        REQUIRE(solver2.split(path));
+        REQUIRE(e.start(solver3, path, true));
+        while (next(solver)) {}
+        while (next(solver2)) {}
+        while (next(solver3)) {}
+        REQUIRE(models.size() == 16);
+        std::ranges::sort(models);
+        REQUIRE(std::ranges::adjacent_find(models) == models.end());
     }
 
     SECTION("testParallelUpdate") {
