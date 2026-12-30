@@ -1150,6 +1150,9 @@ void AcyclicityCheck::reason(Solver&, Literal p, LitVec& out) {
 bool AcyclicityCheck::propagateFixpoint(Solver& s, PostPropagator*) {
     for (Arc x; not todo_.empty();) {
         x = todo_.pop_ret();
+        if (not s.isTrue(x.lit)) { // undone in the meantime
+            continue;
+        }
         if (not dfsForward(s, x) || (strategy() != prop_fwd && not dfsBackward(s, x))) {
             return false;
         }
@@ -1190,6 +1193,7 @@ bool AcyclicityCheck::dfsForward(Solver& s, const Arc& root) {
 bool AcyclicityCheck::dfsBackward(Solver& s, const Arc& root) {
     const uint32_t tag = startSearch();
     const uint32_t fwd = tag - 1;
+    const uint32_t dl  = s.decisionLevel();
     nStack_.clear();
     pushVisit(root.tail(), tag);
     while (not nStack_.empty()) {
@@ -1235,6 +1239,12 @@ bool AcyclicityCheck::dfsBackward(Solver& s, const Arc& root) {
                 assert(s.isFalse(a->lit));
                 if (not s.propagateUntil(this)) {
                     return false;
+                }
+                if (s.decisionLevel() < dl) { // the visited edges might be undone
+                    if (s.isTrue(root.lit)) {
+                        todo_.push(root);
+                    }
+                    return true;
                 }
             }
             else if (val != value_free) { // follow true edge backward

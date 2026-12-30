@@ -23,6 +23,7 @@
 //
 
 #include "lpcompare.h"
+#include <clasp/clause.h>
 #include <clasp/dependency_graph.h>
 
 #include <clasp/solver.h>
@@ -258,6 +259,41 @@ TEST_CASE("Acyclicity checking", "[asp][propagator]") {
         check->destroy(ctx.master(), true);
         REQUIRE_FALSE(ctx.master()->hasWatch(x1, check));
         REQUIRE_FALSE(ctx.master()->hasWatch(x2, check));
+    }
+    SECTION("test Backjump During Propagation") {
+        // Once an edge is false, adds a fact, which undoes all decisions.
+        struct AddFact final : PostPropagator {
+            AddFact(Literal x, Literal y, Literal f) : e1(x), e2(y), fact{f} {}
+            [[nodiscard]] auto priority() const -> uint32_t override { return priority_reserved_msg; }
+            bool               propagateFixpoint(Solver& s, PostPropagator*) override {
+                if (s.isTrue(fact[0]) || not(s.isFalse(e1) || s.isFalse(e2))) {
+                    return true;
+                }
+                return ClauseCreator::create(s, fact, {}, ConstraintInfo(ConstraintType::loop)).ok() &&
+                       s.propagateUntil(this);
+            }
+            Literal e1, e2;
+            LitVec  fact;
+        };
+        auto x1 = posLit(ctx.addVar(VarType::atom));
+        auto x2 = posLit(ctx.addVar(VarType::atom));
+        auto x3 = posLit(ctx.addVar(VarType::atom));
+        auto x4 = posLit(ctx.addVar(VarType::atom));
+        graph.addEdge(x1, 0, 1);
+        graph.addEdge(x2, 1, 0);
+        graph.addEdge(x3, 1, 0);
+        graph.finalize(ctx);
+        auto& s = ctx.startAddConstraints();
+        s.addPost(new AcyclicityCheck(&graph));
+        s.addPost(new AddFact(x2, x3, x4));
+        ctx.endInit();
+        REQUIRE((s.assume(x1) && s.propagate()));
+        REQUIRE(s.decisionLevel() == 0);
+        REQUIRE(s.isTrue(x4));
+        REQUIRE(s.value(x1.var()) == value_free);
+        REQUIRE((s.assume(x1) && s.propagate()));
+        REQUIRE((s.isFalse(x2) && s.isFalse(x3)));
+        REQUIRE(s.decisionLevel() == 1);
     }
     SECTION("test No Outgoing Edge") {
         auto x1 = posLit(ctx.addVar(VarType::atom));
