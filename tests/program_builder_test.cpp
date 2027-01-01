@@ -2936,6 +2936,27 @@ TEST_CASE("Incremental logic program", "[asp]") {
         exp.seekg(0, ios::beg);
         REQUIRE_FALSE(findSmodels(exp, lp));
     }
+    SECTION("testExternalOfOldAtomHasNoEffect") {
+        // All atoms of a step are old atoms in later steps even if the statements they occur in are dropped.
+        lp.start(ctx, LogicProgram::AspOptions().noScc());
+        lp.updateProgram();
+        SECTION("irrelevant weight") {
+            auto lits = std::array{Potassco::WeightLit{.lit = Potassco::lit(c), .weight = 0}};
+            lp.addRule(Potassco::Rule::sum(HeadType::disjunctive, {}, {lits, 1}));
+        }
+        SECTION("bound reached") { lpAdd(lp, "a. b :- 1 {a, c}."); }
+        SECTION("contradictory body") { lpAdd(lp, ":- a, not a, c."); }
+        SECTION("contradictory condition") {
+            lp.addAcycEdge(0, 1, Potassco::LitVec{Potassco::lit(a), Potassco::neg(a), Potassco::lit(c)});
+        }
+        SECTION("heuristic") { lp.addDomHeuristic(c, DomModType::level, 1, 1); }
+        REQUIRE((lp.endProgram() && ctx.endInit()));
+        lp.updateProgram();
+        lp.addExternal(c, value_free);
+        REQUIRE_FALSE(lp.isExternal(c));
+        REQUIRE((lp.endProgram() && ctx.endInit()));
+        REQUIRE(ctx.master()->isFalse(lp.getLiteral(c)));
+    }
     SECTION("testWriteExternal") {
         lp.start(ctx);
         lp.updateProgram();

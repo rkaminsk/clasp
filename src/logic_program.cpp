@@ -1183,7 +1183,7 @@ auto LogicProgram::addDomHeuristic(Atom_t atom, DomModType t, int bias, unsigned
 auto LogicProgram::addDomHeuristic(Atom_t atom, DomModType type, int bias, unsigned prio, Id_t cond) -> LogicProgram& {
     static_assert(sizeof(DomRule) == sizeof(uint32_t[3]), "Invalid DomRule size");
     CHECK_NOT_FROZEN();
-    POTASSCO_CHECK(atom < false_id, EOVERFLOW, "Atom out of bounds");
+    resize(atom); // heuristic atoms are input atoms even if they do not occur in a rule
     if (cond != false_id) {
         auxData_->dom.push_back(DomRule());
         DomRule& x = auxData_->dom.back();
@@ -2320,6 +2320,7 @@ bool LogicProgram::simplifyNormal(HeadType ht, Potassco::AtomSpan head, Potassco
         auto  p = Literal(a->id(), lit < 0); // replace any eq atoms
         auto  v = litVal(a, not p.sign());
         if (v == value_false || atomState_.inBody(~p)) {
+            markInputAtoms(body); // also touch the remaining atoms
             ok = false;
             break;
         }
@@ -2353,13 +2354,14 @@ bool LogicProgram::simplifySum(HeadType ht, Potassco::AtomSpan head, const Potas
     out.startSum(bound);
     for (const auto& [lit, weight] : body.lits) {
         if (bound <= 0) {
+            markInputAtoms(body.lits); // also touch the remaining atoms
             break;
         }
+        auto* a = resize(Potassco::atom(lit));
         if (weight <= 0) {
             POTASSCO_CHECK(weight == 0, EDOM, "Non-negative weight expected!");
             continue; // skip irrelevant lits
         }
-        auto* a = resize(Potassco::atom(lit));
         auto  p = Literal(a->id(), lit < 0); // replace any eq atoms
         if (auto v = litVal(a, not p.sign()); v == value_true) {
             bound -= weight;
